@@ -5,6 +5,7 @@ import io.mockk.mockk
 import io.opentelemetry.android.Incubating
 import io.opentelemetry.android.IncubatingOpenTelemetryRum
 import io.opentelemetry.android.OpenTelemetryRum
+import io.opentelemetry.android.agent.dsl.DiskBufferingConfigurationSpec
 import io.opentelemetry.android.internal.services.Services
 import io.opentelemetry.android.internal.services.applifecycle.AppLifecycle
 import io.opentelemetry.android.session.Session
@@ -45,7 +46,7 @@ class GrafanaOtelColdStartTest {
     }
 
     @Test
-    fun `cold start links the previously saved session`() {
+    fun `cold start links the previous session and keeps its process buffer directory`() {
         val application = RuntimeEnvironment.getApplication()
         val processName = application.applicationInfo.processName
         val key = MessageDigest.getInstance("SHA-256")
@@ -64,13 +65,22 @@ class GrafanaOtelColdStartTest {
 
             override fun onSessionEnded(session: Session) = Unit
         }
+        lateinit var disk: DiskBufferingConfigurationSpec
+        val cacheSize = 7 * 1024 * 1024
         val rum = GrafanaOtel.initialize(
             application,
             GrafanaOtelConfiguration("http://127.0.0.1:4318", "cold-start-test", diskBufferingEnabled = false),
         ) {
             session { observers(observer) }
+            diskBuffering {
+                disk = this
+                telemetryStorageDir = File(application.cacheDir, "caller-buffer")
+                maxCacheSize = cacheSize
+            }
         }
         try {
+            assertEquals(File(application.cacheDir, "grafana-signals/$key"), disk.telemetryStorageDir)
+            assertEquals(cacheSize, disk.maxCacheSize)
             val first = rum.sessionProvider.getSessionId()
             assertNotEquals(previousId, first)
             assertEquals(previousId, observedPrevious)
