@@ -25,6 +25,12 @@ android {
             jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
         }
     }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            it.systemProperty("session.lockProbe", file("src/test/resources/LockProbe.java").absolutePath)
+        }
+    }
     publishing {
         singleVariant("release") {
             withSourcesJar()
@@ -41,6 +47,11 @@ dependencies {
     testImplementation(libs.junit)
     testImplementation(libs.opentelemetry.android.core)
     testImplementation(libs.opentelemetry.android.semconv)
+    testImplementation("io.opentelemetry.android:services")
+    testImplementation("io.mockk:mockk:1.14.11")
+    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
+    testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
 }
 
 val apiValidatorClasspath by configurations.creating
