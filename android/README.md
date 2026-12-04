@@ -42,19 +42,70 @@ that process because upstream setup may already have registered lifecycle listen
 process after correcting the configuration.
 
 Treat the returned `OpenTelemetryRum` as process-lifetime. If the application calls its
-`shutdown()` method, restart the process before initializing telemetry again.
+`shutdown()` method, restart the process before initializing telemetry again. The package's
+session writer and ownership lease also remain process-owned until exit; direct shutdown does
+not make a second initialization in the same process supported.
+
+## Private-preview sessions
+
+The package starts a new session on each process launch. When the previous session record was
+saved successfully, the new `session.start` event links to it through `session.previous_id`;
+the old session is not restored. Session records live in the app's no-backup directory. Each
+Android process owns an independent record and disk-buffer directory. Native crash instrumentation
+is enabled only in the main process because upstream crash storage is shared across the app.
+Native crash replay uses the last crash context persisted by upstream. Upstream updates that context
+asynchronously after a session change, so a crash immediately after reset or expiry may replay
+under the previous session ID.
+
+The defaults are a 15-minute **background** timeout and a four-hour maximum lifetime. Returning
+before the background timeout keeps the session unless it reached the maximum lifetime. Foreground
+idle time alone does not trigger the 15-minute timeout. The broader foreground activity work is
+tracked separately in [upstream #2088](https://github.com/open-telemetry/opentelemetry-android/pull/2088).
+
+Manual linked reset uses the upstream incubating API returned by initialization:
+
+```kotlin
+@OptIn(io.opentelemetry.android.Incubating::class)
+fun resetSession(rum: OpenTelemetryRum): Boolean {
+    val resettable = checkNotNull(rum as? io.opentelemetry.android.IncubatingOpenTelemetryRum) {
+        "Manual reset requires the incubating Android RUM implementation"
+    }
+    return resettable.startNewSession()
+}
+```
+
+`false` means another session transition is in progress; it is not queued or retried. An observer
+exception can occur after the in-memory session has changed, so check the current session before
+retrying after an exception. With a custom session provider, upstream does not create its session
+manager, and the manual reset call throws.
+
+Private preview does not sample out traces or logs, including spans with an unsampled incoming
+parent. Metric export remains disabled. Configurable cross-signal sampling is separate
+work in [upstream #970](https://github.com/open-telemetry/opentelemetry-android/issues/970).
+Storage writes are asynchronous and best effort. If storage is unavailable, telemetry continues
+with an in-memory session. An abrupt process death or failed write can lose the latest pending
+record. A later launch may then link to the last durable, older session, or have no link if none
+was saved. These limits apply to this package integration; package release and hosted ingestion
+still require their own validation.
 
 The optional Kotlin-only `configureUpstream` block is applied after the Grafana defaults. It
 exposes selected upstream instrumentation and SDK settings through
 `GrafanaOtelUpstreamConfiguration`. Resource actions in that block are additive, and the configured
 Grafana service attributes are applied last. The Kotlin compiler requires opt-in to
 `ExperimentalGrafanaOtelApi` because the block follows an unstable upstream surface. Java callers
-use the stable two-argument `initialize` method.
+use the stable two-argument `initialize` method. The package applies its session storage,
+process-specific disk-buffer directory and always-on preview trace sampler after this callback;
+`configureUpstream` cannot override those package-owned choices. The package also suppresses
+native-crash instrumentation in secondary processes after the callback.
 
-Faro OTLP ingest currently accepts logs and traces, so this spike disables the upstream periodic
+Setting an upstream custom session provider opts out of this private-preview session contract.
+Upstream then uses the custom provider instead of its session manager; the package's installed
+storage is unused, so cold-start linking, the 15-minute and four-hour expiry rules, and manual
+linked reset do not apply. The custom provider must supply the session behavior it needs.
+
+Faro OTLP ingest currently accepts logs and traces, so this package disables the upstream periodic
 metric exporter after applying `configureUpstream`. Configuring a metrics endpoint in that block has
-no effect. A production package needs explicit per-signal routing before it can support metrics
-through another endpoint.
+no effect. Supporting metrics through another endpoint requires explicit per-signal routing.
 
 ## Configuration defaults
 
