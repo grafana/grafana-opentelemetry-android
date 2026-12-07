@@ -26,7 +26,7 @@ import java.security.MessageDigest
 
 @OptIn(Incubating::class, ExperimentalGrafanaOtelApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [23, 35])
+@Config(sdk = [24, 35])
 class GrafanaOtelColdStartTest {
     private var previousHandler: Thread.UncaughtExceptionHandler? = null
 

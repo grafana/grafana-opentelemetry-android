@@ -19,7 +19,7 @@ import java.io.File
 
 @OptIn(ExperimentalGrafanaOtelApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [23, 35])
+@Config(sdk = [24, 35])
 class SessionProcessConfigurationTest {
     @Test fun `processes get distinct buffers and only main keeps native crash capture`() {
         val app = RuntimeEnvironment.getApplication()

@@ -55,7 +55,7 @@ import kotlin.time.Duration.Companion.minutes
 
 @OptIn(Incubating::class, ExperimentalGrafanaOtelApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [23, 35])
+@Config(sdk = [24, 35])
 class SessionPackageIntegrationTest {
     @get:Rule val temporary = TemporaryFolder()
     private var previousHandler: Thread.UncaughtExceptionHandler? = null

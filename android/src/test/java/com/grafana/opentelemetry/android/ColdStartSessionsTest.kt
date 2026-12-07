@@ -25,7 +25,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 @OptIn(Incubating::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [23, 35], manifest = Config.NONE)
+@Config(sdk = [24, 35], manifest = Config.NONE)
 class ColdStartSessionsTest {
     @get:Rule val temporary = TemporaryFolder()
     private val first = SavedSession("a".repeat(32), 100)
