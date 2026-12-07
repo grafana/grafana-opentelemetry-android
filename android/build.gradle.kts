@@ -54,7 +54,6 @@ dependencies {
     testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
 
     constraints {
-        // Robolectric 4.17 brings in guava 33.6.0-jre, which has a CVE. Test-only, not published.
         testImplementation("com.google.guava:guava:33.7.2-android") {
             because("guava 33.6.0 is vulnerable; fixed in 33.7.2")
         }
