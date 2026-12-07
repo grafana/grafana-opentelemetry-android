@@ -12,7 +12,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        minSdk = 23
+        minSdk = 24
     }
 
     compileOptions {
@@ -49,15 +49,9 @@ dependencies {
     testImplementation(libs.opentelemetry.android.semconv)
     testImplementation("io.opentelemetry.android:services")
     testImplementation("io.mockk:mockk:1.14.11")
-    testImplementation("org.robolectric:robolectric:4.17")
+    testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
     testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
-
-    constraints {
-        testImplementation("com.google.guava:guava:33.7.2-android") {
-            because("guava 33.6.0 is vulnerable; fixed in 33.7.2")
-        }
-    }
 }
 
 val apiValidatorClasspath by configurations.creating

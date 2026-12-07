@@ -11,7 +11,7 @@ OpenTelemetry APIs.
 
 ## Requirements
 
-- Android `minSdk` 23 or newer.
+- Android `minSdk` 24 or newer.
 - The `opentelemetry-android` `1.9.0-alpha` BOM, which selects `android-agent` `1.9.0`.
 - `compileSdk` 37, which `android-agent` `1.9.0` requires. Upstream documents Android Gradle Plugin
   8.12.0 as its minimum; this repository uses AGP 9.1.1 and Gradle 9.3.1.
