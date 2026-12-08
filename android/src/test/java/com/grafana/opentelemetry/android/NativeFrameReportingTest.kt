@@ -97,7 +97,7 @@ class NativeFrameReportingTest {
         reporting.onActivityResumed(activity)
         val current = listeners.last()
         assertNotSame(old, current)
-        val start = System.nanoTime() + 1_000_000
+        val start = System.nanoTime()
         deliver(current, start, 16_000_001)
         deliver(old, start + 300_000_000, 900_000_000, 9)
         deliver(current, start + 31_000_000_000, 1)
@@ -127,14 +127,21 @@ class NativeFrameReportingTest {
         val current = listeners.single()
         deliver(current, System.nanoTime(), 900_000_000)
         setSession("next")
-        var start = System.nanoTime() + 1_000_000
-        deliver(current, start, 1)
+        val rotatedStart = System.nanoTime()
+        deliver(current, rotatedStart, 1)
         screen = "unknown"
-        deliver(current, start + 31_000_000_000, 1)
+        deliver(current, rotatedStart + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+
+        // The first callback for the recovered screen can carry a frame that already ended.
+        val delayedEnd = System.nanoTime() - 1
         screen = activity.javaClass.simpleName
-        start = System.nanoTime() + 1_000_000
-        deliver(current, start, 1)
-        deliver(current, start + 31_000_000_000, 1)
+        deliver(current, delayedEnd - 900_000_000, 900_000_000)
+        assertTrue(events.isEmpty())
+
+        val recoveredStart = System.nanoTime()
+        deliver(current, recoveredStart, 1)
+        deliver(current, recoveredStart + 31_000_000_000, 1)
         assertEquals(2, events.size)
         assertTrue(events.all { it.eventName == "faro.jank.coverage" })
         assertTrue(events.all { it.attributes.get(AttributeKey.stringKey("session.id")) == "next" })
