@@ -216,6 +216,25 @@ class GrafanaOtelDefaultsTest {
         assertTrue(harness.rumConfig.getDiskBufferingConfig().enabled)
     }
 
+    @Test
+    fun `only supported opted-in default-session apps replace the upstream slow renderer`() {
+        for (api in listOf(24, 25, 26, 35)) {
+            for (optIn in listOf(false, true)) {
+                for (customSession in listOf(false, true)) {
+                    val harness = newUpstreamConfiguration()
+                    val configuration = GrafanaOtelUpstreamConfiguration.create(harness.configuration)
+                    if (customSession) configuration.session { sessionProvider = { "custom" } }
+                    val observer = configuration.configureNativeFrameWindows(optIn, api)
+                    val supported = optIn && api >= 26 && !customSession
+                    assertEquals(supported, observer != null)
+                    assertEquals(supported, harness.rumConfig.isSuppressed("slowrendering"))
+                    assertFalse(harness.rumConfig.isSuppressed("activity"))
+                }
+            }
+        }
+        assertFalse(GrafanaOtelConfiguration("https://example.test", "app").nativeFrameWindowsEnabled)
+    }
+
     private fun newUpstreamConfiguration(): UpstreamConfigurationHarness {
         val rumConfig = OtelRumConfig()
         val diskBuffering =

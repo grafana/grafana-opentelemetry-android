@@ -46,6 +46,38 @@ Treat the returned `OpenTelemetryRum` as process-lifetime. If the application ca
 session writer and ownership lease also remain process-owned until exit; direct shutdown does
 not make a second initialization in the same process supported.
 
+## Native frame reporting in private preview
+
+To report slow and frozen frames from a native Android activity window, set
+`nativeFrameWindowsEnabled` before initialization. Kotlin callers opt in to
+`ExperimentalGrafanaOtelApi`; Java callers can use `setNativeFrameWindowsEnabled(true)`.
+
+```kotlin
+@OptIn(ExperimentalGrafanaOtelApi::class)
+fun Application.startTelemetry(endpoint: String) {
+    val config = GrafanaOtelConfiguration(endpoint, "my-android-app").apply {
+        nativeFrameWindowsEnabled = true
+    }
+    GrafanaOtel.initialize(this, config)
+}
+```
+
+On API 26 and newer, the preview replaces the upstream slow-rendering reporter when using
+the package's session manager. It observes a single resumed, focused, hardware-rendered
+native activity and uses the upstream activity screen name. AndroidX fragment hosts,
+multiple resumed activities, and windows without stable session and screen attribution
+have no preview coverage. Treat each view as an activity window. Compose destinations,
+React Native screens and Flutter surfaces need separate source qualification. API 24–25,
+custom session providers, and the default configuration continue to use upstream behavior.
+
+The SDK measures each eligible frame from intended vsync to completion in nanoseconds.
+A complete 30-second observation produces one slow-only record (over 16 ms through 700 ms)
+and one frozen record (over 700 ms). The records share a window ID and timestamp. Positive
+counts use `app.jank`; a measured zero uses `faro.jank.coverage`. Missing callbacks can
+invalidate both sides of a reporting boundary. Incomplete observations at the end of a
+session, focus loss or activity change are discarded. Query counts from this source
+separately from the upstream draw-duration measurements.
+
 ## Private-preview sessions
 
 The package starts a new session on each process launch. When the previous session record was

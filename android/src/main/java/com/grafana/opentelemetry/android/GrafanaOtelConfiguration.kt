@@ -26,6 +26,10 @@ class GrafanaOtelConfiguration @JvmOverloads constructor(
 ) {
     val headers: Map<String, String> = Collections.unmodifiableMap(LinkedHashMap(headers))
 
+    /** Opts into per-frame reporting for supported native Android windows. Set before initialization. */
+    @ExperimentalGrafanaOtelApi
+    var nativeFrameWindowsEnabled: Boolean = false
+
     init {
         val endpoint = runCatching { URI(otlpEndpoint) }.getOrNull()
         require(
