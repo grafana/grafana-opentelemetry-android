@@ -31,7 +31,7 @@ private class FrameRangeTally {
     fun snapshot() = FrameRange(count, delay, maximum)
 }
 
-/** One owner, one native surface, one ordered FrameMetrics stream. All calls use the main looper. */
+/** Counts the ordered FrameMetrics stream for one owner and surface on the frame callback thread. */
 internal class NativeFrameWindow(
     private val observedFrom: Long,
     private val epochAtStart: Long,
