@@ -2,6 +2,7 @@ package com.grafana.opentelemetry.android
 
 import android.app.Activity
 import android.os.Handler
+import android.os.Looper
 import android.view.FrameMetrics
 import android.view.View
 import android.view.Window
@@ -24,6 +25,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -31,6 +33,7 @@ import org.robolectric.annotation.Config
 class NativeFrameReportingTest {
     private val events = mutableListOf<LogRecordData>()
     private val listeners = mutableListOf<Window.OnFrameMetricsAvailableListener>()
+    private val handlers = mutableListOf<Handler>()
     private val session = FrameSession()
     private lateinit var reporting: NativeFrameReporting
     private lateinit var logs: SdkLoggerProvider
@@ -49,7 +52,9 @@ class NativeFrameReportingTest {
         every { decor.hasWindowFocus() } returns true
         every { decor.isHardwareAccelerated } returns true
         every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
-            listeners.add(firstArg()); Unit
+            listeners.add(firstArg())
+            handlers.add(secondArg())
+            Unit
         }
         every { window.removeOnFrameMetricsAvailableListener(any()) } returns Unit
         screen = activity.javaClass.simpleName
@@ -83,11 +88,46 @@ class NativeFrameReportingTest {
         session.onSessionStarted(next, mockk())
     }
 
-    private fun deliver(callback: Window.OnFrameMetricsAvailableListener, start: Long, duration: Long, drops: Int = 0) {
+    private fun deliver(callback: Window.OnFrameMetricsAvailableListener, start: Long, duration: Long, drops: Int = 0, drainMain: Boolean = true) {
         val metrics = mockk<FrameMetrics>()
         every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } returns start
         every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns duration
         callback.onFrameMetricsAvailable(window, metrics, drops)
+        if (drainMain) shadowOf(Looper.getMainLooper()).idle()
+    }
+
+    @Test fun `frame reports can be collected while the main looper is blocked`() {
+        reporting.onActivityResumed(activity)
+        assertNotSame(Looper.getMainLooper(), handlers.single().looper)
+    }
+
+    @Test fun `completed windows queued before pause or session rotation are not exported`() {
+        reporting.onActivityResumed(activity)
+        fun queueWindow() {
+            val start = System.nanoTime()
+            val callback = listeners.last()
+            val handler = handlers.last()
+            handler.post {
+                deliver(callback, start, 20_000_000, drainMain = false)
+                deliver(callback, start + 31_000_000_000, 1, drainMain = false)
+            }
+            shadowOf(handler.looper).idle()
+            assertTrue(events.isEmpty())
+        }
+
+        queueWindow()
+        reporting.onActivityPaused(activity)
+        reporting.onActivityResumed(activity)
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(events.isEmpty())
+        queueWindow()
+        setSession("next")
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(events.isEmpty())
+        val thread = handlers.last().looper.thread
+        reporting.close()
+        thread.join(3_000)
+        assertFalse("Frame delivery thread survived shutdown", thread.isAlive)
     }
 
     @Test fun `late callback after pause or shutdown cannot contaminate the new registration`() {

@@ -71,6 +71,8 @@ React Native screens and Flutter surfaces need separate source qualification. AP
 custom session providers, and the default configuration continue to use upstream behavior.
 
 The SDK measures each eligible frame from intended vsync to completion in nanoseconds.
+It collects reports on a dedicated thread so a stalled UI can still be observed.
+Overlapping UI and render-thread frames are assigned to windows by completion time.
 A complete 30-second observation produces one slow-only record (over 16 ms through 700 ms)
 and one frozen record (over 700 ms). The records share a window ID and timestamp. Positive
 counts use `app.jank`; a measured zero uses `faro.jank.coverage`.

@@ -31,6 +31,21 @@ class NativeFrameWindowTest {
         assertNotEquals(result.id, next.id)
     }
 
+    @Test fun `overlapping UI and render thread frames count by completion time`() {
+        val source = NativeFrameWindow(start, epoch)
+        source.accept(start + 890_000_000, 8_000_000, 0)
+        // Android reports this long UI frame after a later-starting render thread frame.
+        source.accept(start + 1_000_000, 905_000_000, 0)
+        source.accept(start + period - 8_000_000, 7_000_000, 0)
+        val first = source.accept(start + period - 20_000_000, 21_000_000, 0)!!
+        assertEquals(3L, first.total)
+        assertEquals(1L, first.frozen.count)
+        assertEquals(0L, first.slow.count)
+        val second = source.accept(start + 2 * period, 1, 0)!!
+        assertEquals(1L, second.total)
+        assertEquals(1L, second.slow.count)
+    }
+
     @Test fun `a reported gap straddling a boundary invalidates both windows then recovers`() {
         val source = NativeFrameWindow(start, epoch)
         source.accept(start, 1, 0)
@@ -83,7 +98,7 @@ class NativeFrameWindowTest {
     }
 
     @Test fun `invalid and out-of-order observations cannot complete a later window`() {
-        for (bad in listOf(Triple(start + 1, 3L, 0), Triple(start + 5, 0L, 0),
+        for (bad in listOf(Triple(start + 2, 8L, 0), Triple(start + 1, 3L, 0), Triple(start + 5, 0L, 0),
             Triple(start + 5, 2L, -1), Triple(Long.MAX_VALUE, 1L, 0))) {
             val source = NativeFrameWindow(start, epoch)
             source.accept(start + 2, 8, 0)

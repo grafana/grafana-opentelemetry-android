@@ -54,8 +54,10 @@ internal class NativeFrameWindow(
         }
         val end = frameStart + duration
         if (end < observedFrom) return null // An older frame may still be delivered just after registration.
-        if (frameStart <= previousStart || end < previousEnd) {
-            // Ordered delivery is no longer proven for this registration.
+        // A long UI frame can finish after a later-starting render-thread animation frame.
+        // Window attribution uses completion order. For equal ends keep distinct, ordered starts.
+        if (end < previousEnd || (end == previousEnd && frameStart <= previousStart)) {
+            // A previous or indistinguishable observation cannot prove exact counts.
             failed = true
             return null
         }

@@ -5,6 +5,7 @@ import android.app.Activity
 import android.app.Application
 import android.os.Bundle
 import android.os.Handler
+import android.os.HandlerThread
 import android.os.Looper
 import android.view.FrameMetrics
 import android.view.ViewTreeObserver
@@ -77,6 +78,7 @@ internal class NativeFrameReporting(
     private val logger = rum.openTelemetry.logsBridge.get("com.grafana.opentelemetry.android.frames")
     private val resumed = mutableSetOf<Activity>()
     private var watched: Surface? = null
+    private var frameThread: HandlerThread? = null
 
     @Volatile private var closed = false
 
@@ -111,6 +113,8 @@ internal class NativeFrameReporting(
             resumed.clear()
             watched?.remove()
             watched = null
+            frameThread?.quitSafely()
+            frameThread = null
         }
         if (Looper.myLooper() == main.looper) remove.run() else main.post(remove)
     }
@@ -119,7 +123,7 @@ internal class NativeFrameReporting(
         private val window = activity.window
         private val decor = window.decorView
         private val view = activity.javaClass.simpleName
-        private var listener: Frames? = null
+        @Volatile private var listener: Frames? = null
 
         fun add() {
             decor.viewTreeObserver.addOnWindowFocusChangeListener(this)
@@ -135,10 +139,15 @@ internal class NativeFrameReporting(
                 val frames = Frames(System.nanoTime())
                 try {
                     rum.sessionProvider.getSessionId()
-                    window.addOnFrameMetricsAvailableListener(frames, main)
+                    val thread = frameThread ?: HandlerThread("Grafana frame metrics").also {
+                        it.start()
+                        frameThread = it
+                    }
                     listener = frames
+                    window.addOnFrameMetricsAvailableListener(frames, Handler(thread.looper))
                 } catch (_: RuntimeException) {
                     // A window without an attached renderer cannot prove coverage.
+                    listener = null
                 }
             }
         }
@@ -164,7 +173,9 @@ internal class NativeFrameReporting(
             private var viewUnavailable = false
 
             override fun onFrameMetricsAvailable(source: Window?, metrics: FrameMetrics, dropped: Int) {
-                if (closed || watched !== this@Surface || listener !== this || source !== window) return
+                // Count on Android's delivery thread so a busy UI cannot fill its frame-report buffer.
+                // The session owner and the upstream visible-screen tracker support off-main reads.
+                if (closed || listener !== this || source !== window) return
                 val current = session.owner
                 if (current == null || visibleScreen() != view) {
                     accumulator = null
@@ -187,18 +198,21 @@ internal class NativeFrameReporting(
                     metrics.getMetric(FrameMetrics.TOTAL_DURATION),
                     dropped,
                 ) ?: return
-                // Reading the upstream ID can itself expire a session. A completed record must
-                // never acquire attribution from a subsequent session or a different screen.
-                try {
-                    if (rum.sessionProvider.getSessionId() == current.id && session.owner === current &&
-                        !closed && visibleScreen() == view
-                    ) complete.emit(logger, current.id, view)
-                } catch (_: RuntimeException) {
-                    // Custom upstream observers and attributes can throw. Never retry a partially
-                    // emitted pair on the UI thread or let telemetry interrupt rendering.
-                    accumulator = null
-                    owner = null
-                    viewUnavailable = true
+                // Only completed windows move to main. Serialize publication with activity/focus
+                // changes and recheck ownership because getting the upstream ID can expire it.
+                main.post {
+                    if (closed || listener !== this || session.owner !== current) return@post
+                    try {
+                        if (rum.sessionProvider.getSessionId() == current.id && session.owner === current &&
+                            !closed && listener === this && visibleScreen() == view
+                        ) complete.emit(logger, current.id, view)
+                    } catch (_: RuntimeException) {
+                        // A partial pair must not be retried. Discard queued work for this registration.
+                        if (!closed && listener === this) {
+                            detach()
+                            onWindowFocusChanged(decor.hasWindowFocus())
+                        }
+                    }
                 }
             }
         }
