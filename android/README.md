@@ -73,10 +73,15 @@ custom session providers, and the default configuration continue to use upstream
 The SDK measures each eligible frame from intended vsync to completion in nanoseconds.
 A complete 30-second observation produces one slow-only record (over 16 ms through 700 ms)
 and one frozen record (over 700 ms). The records share a window ID and timestamp. Positive
-counts use `app.jank`; a measured zero uses `faro.jank.coverage`. Missing callbacks can
-invalidate both sides of a reporting boundary. Incomplete observations at the end of a
-session, focus loss or activity change are discarded. Query counts from this source
-separately from the upstream draw-duration measurements.
+counts use `app.jank`; a measured zero uses `faro.jank.coverage`.
+
+Both records share the same `faro.jank.total_frames`. It counts every frame that starts
+and finishes while the SDK observes the same focused activity, session and view, including
+fast frames. A frame already in progress when observation starts is excluded. If it takes
+more than 16 ms, the SDK discards the overlapping window. Missing callbacks can invalidate
+both sides of a reporting boundary. Incomplete observations at the end of a session, focus
+loss or activity change are discarded. Query counts from this source separately from the
+upstream draw-duration measurements.
 
 ## Private-preview sessions
 

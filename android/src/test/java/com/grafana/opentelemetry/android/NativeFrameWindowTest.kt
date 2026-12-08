@@ -42,10 +42,40 @@ class NativeFrameWindowTest {
         assertEquals(0L, clean.frozen.count)
     }
 
-    @Test fun `ownership crossing long frames and unobserved idle windows cannot report zero`() {
+    @Test fun `a short frame already in progress is excluded from the eligible frame total`() {
+        for (duration in listOf(15_999_999L, 16_000_000L)) {
+            val source = NativeFrameWindow(start, epoch)
+            source.accept(start - 1, duration, 0)
+            source.accept(start + 16_000_000, 16_000_000, 0)
+            source.accept(start + 32_000_000, 16_000_001, 0)
+
+            val first = source.accept(start + period, 1, 0)!!
+            assertEquals(2L, first.total)
+            assertEquals(1L, first.slow.count)
+            assertEquals(0L, first.frozen.count)
+
+            val next = source.accept(start + 2 * period, 1, 0)!!
+            assertEquals(1L, next.total)
+            assertEquals(0L, next.slow.count)
+            assertEquals(0L, next.frozen.count)
+        }
+    }
+
+    @Test fun `a slow frame already in progress invalidates the overlapping window`() {
         val source = NativeFrameWindow(start, epoch)
-        assertNull(source.accept(start - 20_000_000, 40_000_000, 0))
+        assertNull(source.accept(start - 1, 16_000_001, 0))
+        source.accept(start + 16_000_000, 16_000_000, 0)
         assertNull(source.accept(start + period, 1, 0))
+
+        val next = source.accept(start + 2 * period, 1, 0)!!
+        assertEquals(1L, next.total)
+        assertEquals(0L, next.slow.count)
+        assertEquals(0L, next.frozen.count)
+    }
+
+    @Test fun `idle periods emit only the last window that had eligible frames`() {
+        val source = NativeFrameWindow(start, epoch)
+        source.accept(start + period, 1, 0)
         val lastObserved = source.accept(start + 10 * period, 1, 0)!!
         assertEquals(epoch + 2 * period, lastObserved.timestamp)
         assertEquals(1L, lastObserved.total)
