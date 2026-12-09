@@ -46,6 +46,55 @@ Treat the returned `OpenTelemetryRum` as process-lifetime. If the application ca
 session writer and ownership lease also remain process-owned until exit; direct shutdown does
 not make a second initialization in the same process supported.
 
+## Native frame reporting in private preview
+
+To report slow and frozen frames from a native Android activity window, set
+`nativeFrameWindowsEnabled` before initialization. Kotlin callers opt in to
+`ExperimentalGrafanaOtelApi`; Java callers can use `setNativeFrameWindowsEnabled(true)`.
+
+```kotlin
+@OptIn(ExperimentalGrafanaOtelApi::class)
+fun Application.startTelemetry(endpoint: String) {
+    val config = GrafanaOtelConfiguration(endpoint, "my-android-app").apply {
+        nativeFrameWindowsEnabled = true
+    }
+    GrafanaOtel.initialize(this, config)
+}
+```
+
+On API 26 and newer, the preview replaces the upstream slow-rendering reporter when using
+the package's session manager. It observes a single resumed, focused, hardware-rendered
+native activity and uses the upstream activity screen name. It skips `FragmentActivity` and
+its subclasses, including `AppCompatActivity`. If your app uses only these activities,
+leave the preview off to keep upstream frame reporting.
+
+Multiple resumed activities and windows without stable session and screen attribution have
+no preview coverage. Treat each view as an activity window. Compose destinations, React
+Native screens and Flutter surfaces need separate source qualification. API 24–25,
+custom session providers, and the default configuration continue to use upstream behavior.
+
+The SDK measures each eligible frame from intended vsync to completion in nanoseconds.
+It collects reports on a dedicated thread so a stalled UI can still be observed.
+Overlapping UI and render-thread frames are assigned to windows by completion time.
+A complete 30-second observation produces one slow-only record (over 16 ms through 700 ms)
+and one frozen record (over 700 ms). The records share a window ID and timestamp. Positive
+counts use `app.jank`; a measured zero uses `faro.jank.coverage`.
+
+Both records share the same `faro.jank.total_frames`. It counts every frame that starts
+and finishes while the SDK observes the same focused activity, session and view, including
+fast frames. A frame already in progress when observation starts is excluded. If it takes
+more than 16 ms, the SDK discards the overlapping window. Missing callbacks can invalidate
+both sides of a reporting boundary. Incomplete observations at the end of a session, focus
+loss or activity change are discarded.
+
+Before opting in, update dashboards and alerts that query raw `app.jank` events.
+At `app.jank.threshold = 0.016`, OpenTelemetry Android 1.9.0 counts all frames above
+16 ms, including frozen frames. The preview sets `faro.jank.threshold_max = 0.7` on its
+16 ms record and reports longer frames in a separate frozen record.
+Select `faro.jank.contract_version = "1"` and
+`faro.jank.timing_source = "android.frame_metrics.total_duration"` for preview queries.
+Keep unversioned upstream events in a separate series.
+
 ## Private-preview sessions
 
 The package starts a new session on each process launch. When the previous session record was

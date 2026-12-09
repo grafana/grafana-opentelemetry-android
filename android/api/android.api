@@ -21,6 +21,7 @@ public final class com/grafana/opentelemetry/android/GrafanaOtelConfiguration {
 	public synthetic fun <init> (Ljava/lang/String;Ljava/lang/String;Ljava/util/Map;Ljava/lang/String;Ljava/lang/String;Lio/opentelemetry/api/common/Attributes;ZZLjava/time/Duration;Ljava/time/Duration;ILkotlin/jvm/internal/DefaultConstructorMarker;)V
 	public final fun getDiskBufferingEnabled ()Z
 	public final fun getHeaders ()Ljava/util/Map;
+	public final fun getNativeFrameWindowsEnabled ()Z
 	public final fun getOtlpEndpoint ()Ljava/lang/String;
 	public final fun getResourceAttributes ()Lio/opentelemetry/api/common/Attributes;
 	public final fun getServiceName ()Ljava/lang/String;
@@ -29,6 +30,7 @@ public final class com/grafana/opentelemetry/android/GrafanaOtelConfiguration {
 	public final fun getSessionBackgroundInactivityTimeout ()Ljava/time/Duration;
 	public final fun getSessionMaxLifetime ()Ljava/time/Duration;
 	public final fun getUseLatestExperimentalSemanticConventions ()Z
+	public final fun setNativeFrameWindowsEnabled (Z)V
 }
 
 public final class com/grafana/opentelemetry/android/GrafanaOtelUpstreamConfiguration {

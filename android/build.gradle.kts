@@ -44,6 +44,10 @@ dependencies {
     api(platform(libs.opentelemetry.android.bom))
     api(libs.opentelemetry.android.agent)
 
+    // The pinned Android agent already supplies its screen tracker and AndroidX fragments at runtime.
+    compileOnly("io.opentelemetry.android:services") { isTransitive = false }
+    compileOnly("androidx.fragment:fragment:1.9.1") { isTransitive = false }
+
     testImplementation(libs.junit)
     testImplementation(libs.opentelemetry.android.core)
     testImplementation(libs.opentelemetry.android.semconv)

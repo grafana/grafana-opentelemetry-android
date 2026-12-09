@@ -1,0 +1,220 @@
+package com.grafana.opentelemetry.android
+
+import android.annotation.TargetApi
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
+import android.os.Looper
+import android.view.FrameMetrics
+import android.view.ViewTreeObserver
+import android.view.Window
+import androidx.fragment.app.FragmentActivity
+import io.opentelemetry.android.Incubating
+import io.opentelemetry.android.IncubatingOpenTelemetryRum
+import io.opentelemetry.android.OpenTelemetryRum
+import io.opentelemetry.android.internal.services.Services
+import io.opentelemetry.android.session.Session
+import io.opentelemetry.android.session.SessionObserver
+
+@OptIn(ExperimentalGrafanaOtelApi::class)
+internal fun GrafanaOtelUpstreamConfiguration.configureNativeFrameWindows(enabled: Boolean, apiLevel: Int): FrameSession? {
+    if (!enabled || apiLevel < 26) return null
+    var frames: FrameSession? = null
+    session {
+        // Custom providers have no session-boundary notifications.
+        if (sessionProvider == null) frames = FrameSession().also { observers(it) }
+    }
+    if (frames != null) instrumentations { suppressing("slowrendering") }
+    return frames
+}
+
+/** Session observers can run on a thread other than the UI thread. Never retain an old generation. */
+internal class FrameSession : SessionObserver {
+    class Owner(val id: String, val since: Long)
+
+    @Volatile
+    var owner: Owner? = null
+        private set
+
+    override fun onSessionStarted(newSession: Session, previousSession: Session) {
+        owner = newSession.id.takeIf(String::isNotBlank)?.let { Owner(it, System.nanoTime()) }
+    }
+
+    override fun onSessionEnded(session: Session) {
+        owner = null
+    }
+}
+
+/** The opt-in runtime retains upstream session reset and releases the window listener on shutdown. */
+@TargetApi(26)
+@OptIn(Incubating::class)
+internal fun withNativeFrameReporting(
+    application: Application,
+    rum: OpenTelemetryRum,
+    session: FrameSession,
+): OpenTelemetryRum {
+    val upstream = rum as IncubatingOpenTelemetryRum
+    val screens = Services.get(application).visibleScreenTracker
+    val frames = NativeFrameReporting(application, rum, session) { screens.currentlyVisibleScreen }
+    application.registerActivityLifecycleCallbacks(frames)
+    return object : IncubatingOpenTelemetryRum by upstream {
+        override fun shutdown() {
+            frames.close()
+            upstream.shutdown()
+        }
+    }
+}
+
+@TargetApi(26)
+internal class NativeFrameReporting(
+    private val application: Application,
+    private val rum: OpenTelemetryRum,
+    private val session: FrameSession,
+    private val visibleScreen: () -> String,
+) : Application.ActivityLifecycleCallbacks {
+    private val main = Handler(Looper.getMainLooper())
+    private val logger = rum.openTelemetry.logsBridge.get("com.grafana.opentelemetry.android.frames")
+    private val resumed = mutableSetOf<Activity>()
+    private var watched: Surface? = null
+    private var frameThread: HandlerThread? = null
+
+    @Volatile private var closed = false
+
+    override fun onActivityResumed(activity: Activity) {
+        if (!closed && resumed.add(activity)) selectSurface()
+    }
+    override fun onActivityPaused(activity: Activity) {
+        if (resumed.remove(activity)) selectSurface()
+    }
+    override fun onActivityStopped(activity: Activity) = onActivityPaused(activity)
+    override fun onActivityDestroyed(activity: Activity) = onActivityPaused(activity)
+    override fun onActivityCreated(activity: Activity, state: Bundle?) = Unit
+    override fun onActivityStarted(activity: Activity) = Unit
+    override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
+
+    private fun selectSurface() {
+        val selected = resumed.singleOrNull()?.takeUnless { FragmentActivity::class.java.isInstance(it) }
+        if (watched?.activity === selected) return
+        watched?.remove()
+        watched = null
+        if (selected != null) {
+            val surface = Surface(selected)
+            watched = surface
+            surface.add()
+        }
+    }
+
+    fun close() {
+        closed = true
+        application.unregisterActivityLifecycleCallbacks(this)
+        val remove = Runnable {
+            resumed.clear()
+            watched?.remove()
+            watched = null
+            frameThread?.quitSafely()
+            frameThread = null
+        }
+        if (Looper.myLooper() == main.looper) remove.run() else main.post(remove)
+    }
+
+    private inner class Surface(val activity: Activity) : ViewTreeObserver.OnWindowFocusChangeListener {
+        private val window = activity.window
+        private val decor = window.decorView
+        private val view = activity.javaClass.simpleName
+        @Volatile private var listener: Frames? = null
+
+        fun add() {
+            decor.viewTreeObserver.addOnWindowFocusChangeListener(this)
+            onWindowFocusChanged(decor.hasWindowFocus())
+        }
+
+        override fun onWindowFocusChanged(hasFocus: Boolean) {
+            if (closed || watched !== this) return
+            if (!hasFocus) {
+                detach()
+            } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
+                // Initialize the ordinary upstream session before registering the listener.
+                val frames = Frames(System.nanoTime())
+                try {
+                    rum.sessionProvider.getSessionId()
+                    val thread = frameThread ?: HandlerThread("Grafana frame metrics").also {
+                        it.start()
+                        frameThread = it
+                    }
+                    listener = frames
+                    window.addOnFrameMetricsAvailableListener(frames, Handler(thread.looper))
+                } catch (_: RuntimeException) {
+                    // A window without an attached renderer cannot prove coverage.
+                    listener = null
+                }
+            }
+        }
+
+        fun remove() {
+            if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnWindowFocusChangeListener(this)
+            detach()
+        }
+
+        private fun detach() {
+            val old = listener ?: return
+            listener = null
+            try {
+                window.removeOnFrameMetricsAvailableListener(old)
+            } catch (_: RuntimeException) {
+                // Android may already have removed the renderer during teardown.
+            }
+        }
+
+        private inner class Frames(var since: Long) : Window.OnFrameMetricsAvailableListener {
+            private var owner: FrameSession.Owner? = null
+            private var accumulator: NativeFrameWindow? = null
+            private var viewUnavailable = false
+
+            override fun onFrameMetricsAvailable(source: Window?, metrics: FrameMetrics, dropped: Int) {
+                // Count on Android's delivery thread so a busy UI cannot fill its frame-report buffer.
+                // The session owner and the upstream visible-screen tracker support off-main reads.
+                if (closed || listener !== this || source !== window) return
+                val current = session.owner
+                if (current == null || visibleScreen() != view) {
+                    accumulator = null
+                    owner = null
+                    viewUnavailable = true
+                    return
+                }
+                if (current !== owner) {
+                    owner = current
+                    if (viewUnavailable) {
+                        since = System.nanoTime()
+                        viewUnavailable = false
+                    }
+                    val start = maxOf(since, current.since)
+                    val epoch = rum.clock.now() - (System.nanoTime() - start)
+                    accumulator = NativeFrameWindow(start, epoch)
+                }
+                val complete = accumulator?.accept(
+                    metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
+                    metrics.getMetric(FrameMetrics.TOTAL_DURATION),
+                    dropped,
+                ) ?: return
+                // Only completed windows move to main. Serialize publication with activity/focus
+                // changes and recheck ownership because getting the upstream ID can expire it.
+                main.post {
+                    if (closed || listener !== this || session.owner !== current) return@post
+                    try {
+                        if (rum.sessionProvider.getSessionId() == current.id && session.owner === current &&
+                            !closed && listener === this && visibleScreen() == view
+                        ) complete.emit(logger, current.id, view)
+                    } catch (_: RuntimeException) {
+                        // A partial pair must not be retried. Discard queued work for this registration.
+                        if (!closed && listener === this) {
+                            detach()
+                            onWindowFocusChanged(decor.hasWindowFocus())
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

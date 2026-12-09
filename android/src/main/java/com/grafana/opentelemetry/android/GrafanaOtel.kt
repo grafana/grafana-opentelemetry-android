@@ -1,6 +1,7 @@
 package com.grafana.opentelemetry.android
 
 import android.app.Application
+import android.os.Build
 import io.opentelemetry.android.Incubating
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.agent.OpenTelemetryRumInitializer
@@ -86,13 +87,18 @@ object GrafanaOtel {
         sessions.getOrNull()?.let { return it.rum }
         val processName = currentProcessName(application)
         return sessions.initialize(File(application.noBackupFilesDir, "grafana-sessions"), processName) { configure ->
-            OpenTelemetryRumInitializer.initialize(application) {
+            var frameSession: FrameSession? = null
+            val rum = OpenTelemetryRumInitializer.initialize(application) {
                 applyGrafanaOtelConfiguration(configuration) {
                     configureUpstream()
                     configure()
                     configureSessionProcess(application, processName)
+                    frameSession = configureNativeFrameWindows(configuration.nativeFrameWindowsEnabled, Build.VERSION.SDK_INT)
                 }
             }
+            if (Build.VERSION.SDK_INT >= 26) {
+                frameSession?.let { withNativeFrameReporting(application, rum, it) } ?: rum
+            } else rum
         }.rum
     }
 }
