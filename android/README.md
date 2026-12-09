@@ -82,8 +82,15 @@ and finishes while the SDK observes the same focused activity, session and view,
 fast frames. A frame already in progress when observation starts is excluded. If it takes
 more than 16 ms, the SDK discards the overlapping window. Missing callbacks can invalidate
 both sides of a reporting boundary. Incomplete observations at the end of a session, focus
-loss or activity change are discarded. Query counts from this source separately from the
-upstream draw-duration measurements.
+loss or activity change are discarded.
+
+Before opting in, update dashboards and alerts that query raw `app.jank` events.
+At `app.jank.threshold = 0.016`, OpenTelemetry Android 1.9.0 counts all frames above
+16 ms, including frozen frames. The preview sets `faro.jank.threshold_max = 0.7` on its
+16 ms record and reports longer frames in a separate frozen record.
+Select `faro.jank.contract_version = "1"` and
+`faro.jank.timing_source = "android.frame_metrics.total_duration"` for preview queries.
+Keep unversioned upstream events in a separate series.
 
 ## Private-preview sessions
 
