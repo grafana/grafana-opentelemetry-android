@@ -64,10 +64,13 @@ fun Application.startTelemetry(endpoint: String) {
 
 On API 26 and newer, the preview replaces the upstream slow-rendering reporter when using
 the package's session manager. It observes a single resumed, focused, hardware-rendered
-native activity and uses the upstream activity screen name. AndroidX fragment hosts,
-multiple resumed activities, and windows without stable session and screen attribution
-have no preview coverage. Treat each view as an activity window. Compose destinations,
-React Native screens and Flutter surfaces need separate source qualification. API 24–25,
+native activity and uses the upstream activity screen name. It skips `FragmentActivity` and
+its subclasses, including `AppCompatActivity`. If your app uses only these activities,
+leave the preview off to keep upstream frame reporting.
+
+Multiple resumed activities and windows without stable session and screen attribution have
+no preview coverage. Treat each view as an activity window. Compose destinations, React
+Native screens and Flutter surfaces need separate source qualification. API 24–25,
 custom session providers, and the default configuration continue to use upstream behavior.
 
 The SDK measures each eligible frame from intended vsync to completion in nanoseconds.
