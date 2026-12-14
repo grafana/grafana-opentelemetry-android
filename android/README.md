@@ -64,9 +64,12 @@ fun Application.startTelemetry(endpoint: String) {
 
 On API 26 and newer, the preview replaces the upstream slow-rendering reporter when using
 the package's session manager. It observes a single resumed, focused, hardware-rendered
-native activity and uses the upstream activity screen name. It skips `FragmentActivity` and
-its subclasses, including `AppCompatActivity`. If your app uses only these activities,
-leave the preview off to keep upstream frame reporting.
+native activity and uses the upstream activity screen name. This includes `FragmentActivity`
+and `AppCompatActivity` when the activity owns the screen. The SDK skips activity counts
+while an AndroidX fragment has a view or is resumed, including during postponed transitions.
+Reporting starts a fresh window when the activity regains focus and screen ownership.
+If upstream still reports a fragment name, the SDK withholds counts until it sees the
+activity name again. Leave the preview off if you need upstream reporting on fragment screens.
 
 Multiple resumed activities and windows without stable session and screen attribution have
 no preview coverage. Treat each view as an activity window. Compose destinations, React
@@ -80,9 +83,13 @@ A complete 30-second observation produces one slow-only record (over 16 ms throu
 and one frozen record (over 700 ms). The records share a window ID and timestamp. Positive
 counts use `app.jank`; a measured zero uses `faro.jank.coverage`.
 
-Both records share the same `faro.jank.total_frames`. It counts every frame that starts
-and finishes while the SDK observes the same focused activity, session and view, including
-fast frames. A frame already in progress when observation starts is excluded. If it takes
+Both records share the same `faro.jank.total_frames`. It counts eligible frames, including
+fast frames, that start and finish within the same focused activity, session and view.
+Frames Android marks as [first draws](https://developer.android.com/reference/android/view/FrameMetrics#FIRST_DRAW_FRAME)
+are excluded from both the total and the jank counts. The SDK still checks these callbacks
+for dropped reports. A window with only first draws emits nothing.
+
+An ordinary frame already in progress when observation starts is excluded. If it takes
 more than 16 ms, the SDK discards the overlapping window. Missing callbacks can invalidate
 both sides of a reporting boundary. Incomplete observations at the end of a session, focus
 loss or activity change are discarded.

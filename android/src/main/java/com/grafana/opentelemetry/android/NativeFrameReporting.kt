@@ -8,9 +8,12 @@ import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
 import android.view.FrameMetrics
+import android.view.View
 import android.view.ViewTreeObserver
 import android.view.Window
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import io.opentelemetry.android.Incubating
 import io.opentelemetry.android.IncubatingOpenTelemetryRum
 import io.opentelemetry.android.OpenTelemetryRum
@@ -95,7 +98,7 @@ internal class NativeFrameReporting(
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     private fun selectSurface() {
-        val selected = resumed.singleOrNull()?.takeUnless { FragmentActivity::class.java.isInstance(it) }
+        val selected = resumed.singleOrNull()
         if (watched?.activity === selected) return
         watched?.remove()
         watched = null
@@ -119,20 +122,42 @@ internal class NativeFrameReporting(
         if (Looper.myLooper() == main.looper) remove.run() else main.post(remove)
     }
 
-    private inner class Surface(val activity: Activity) : ViewTreeObserver.OnWindowFocusChangeListener {
+    private inner class Surface(val activity: Activity) :
+        FragmentManager.FragmentLifecycleCallbacks(), ViewTreeObserver.OnWindowFocusChangeListener {
         private val window = activity.window
         private val decor = window.decorView
         private val view = activity.javaClass.simpleName
+        private val fragmentManager = (activity as? FragmentActivity)?.supportFragmentManager
+        private val fragmentsWithViews = mutableSetOf<Fragment>()
         @Volatile private var listener: Frames? = null
 
         fun add() {
+            fragmentManager?.fragments?.filterTo(fragmentsWithViews) { it.view != null }
+            fragmentManager?.registerFragmentLifecycleCallbacks(this, false)
             decor.viewTreeObserver.addOnWindowFocusChangeListener(this)
+            onWindowFocusChanged(decor.hasWindowFocus())
+        }
+
+        // During a postponed enter or exit, neither fragment needs to be resumed.
+        // The outgoing fragment can also leave the manager's added list before its view is gone.
+        override fun onFragmentViewCreated(fm: FragmentManager, f: Fragment, v: View, state: Bundle?) {
+            fragmentsWithViews.add(f)
+            detach()
+        }
+
+        override fun onFragmentViewDestroyed(fm: FragmentManager, f: Fragment) {
+            if (fragmentsWithViews.remove(f)) onWindowFocusChanged(decor.hasWindowFocus())
+        }
+
+        override fun onFragmentResumed(fm: FragmentManager, f: Fragment) = detach()
+
+        override fun onFragmentPaused(fm: FragmentManager, f: Fragment) {
             onWindowFocusChanged(decor.hasWindowFocus())
         }
 
         override fun onWindowFocusChanged(hasFocus: Boolean) {
             if (closed || watched !== this) return
-            if (!hasFocus) {
+            if (!hasFocus || fragmentsWithViews.isNotEmpty() || fragmentManager?.fragments?.any { it.isResumed } == true) {
                 detach()
             } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
                 // Initialize the ordinary upstream session before registering the listener.
@@ -153,6 +178,8 @@ internal class NativeFrameReporting(
         }
 
         fun remove() {
+            fragmentManager?.unregisterFragmentLifecycleCallbacks(this)
+            fragmentsWithViews.clear()
             if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnWindowFocusChangeListener(this)
             detach()
         }
@@ -197,6 +224,7 @@ internal class NativeFrameReporting(
                     metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
                     metrics.getMetric(FrameMetrics.TOTAL_DURATION),
                     dropped,
+                    firstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L,
                 ) ?: return
                 // Only completed windows move to main. Serialize publication with activity/focus
                 // changes and recheck ownership because getting the upstream ID can expire it.
