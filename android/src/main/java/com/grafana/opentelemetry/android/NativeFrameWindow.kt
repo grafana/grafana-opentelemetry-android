@@ -46,7 +46,7 @@ internal class NativeFrameWindow(
     private var frozen = FrameRangeTally()
 
     /** The returned window was closed by this frame. The frame itself belongs to its end-time window. */
-    fun accept(frameStart: Long, duration: Long, dropped: Int): CompletedFrameWindow? {
+    fun accept(frameStart: Long, duration: Long, dropped: Int, firstDraw: Boolean = false): CompletedFrameWindow? {
         if (failed) return null
         if (frameStart < 0 || duration <= 0 || dropped < 0 || frameStart > Long.MAX_VALUE - duration) {
             failed = true
@@ -64,7 +64,8 @@ internal class NativeFrameWindow(
         previousStart = frameStart
         previousEnd = end
         val crossesOwnership = frameStart < observedFrom
-        val lost = dropped != 0 || (crossesOwnership && duration > SLOW_NS)
+        // First draws are exempt from jank, but still carry ordering and callback loss information.
+        val lost = dropped != 0 || (!firstDraw && crossesOwnership && duration > SLOW_NS)
         if (lost) reliable = false
 
         var completed: CompletedFrameWindow? = null
@@ -82,7 +83,7 @@ internal class NativeFrameWindow(
             slow = FrameRangeTally()
             frozen = FrameRangeTally()
         }
-        if (!crossesOwnership && reliable) {
+        if (!firstDraw && !crossesOwnership && reliable) {
             total++
             when {
                 duration > FROZEN_NS -> reliable = frozen.add(duration)

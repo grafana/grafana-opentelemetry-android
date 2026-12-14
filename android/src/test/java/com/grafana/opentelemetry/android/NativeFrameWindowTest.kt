@@ -31,6 +31,32 @@ class NativeFrameWindowTest {
         assertNotEquals(result.id, next.id)
     }
 
+    @Test fun `a slow first draw crossing observation start does not invalidate the window`() {
+        val source = NativeFrameWindow(start, epoch)
+        source.accept(start - 1, 900_000_000, 0, firstDraw = true)
+        source.accept(start + 1_000_000_000, 8_000_000, 0)
+        val first = source.accept(start + period, 1, 0)!!
+        assertEquals(1L, first.total)
+        assertEquals(0L, first.frozen.count)
+    }
+
+    @Test fun `a first draw can close a window but cannot establish coverage by itself`() {
+        val source = NativeFrameWindow(start, epoch)
+        source.accept(start, 20_000_000, 0)
+        val first = source.accept(start + period, 20_000_000, 0, firstDraw = true)!!
+        assertEquals(1L, first.slow.count)
+        assertNull(source.accept(start + 2 * period, 1, 0))
+    }
+
+    @Test fun `drops on a first draw invalidate both sides of the boundary`() {
+        val source = NativeFrameWindow(start, epoch)
+        source.accept(start, 1, 0)
+        assertNull(source.accept(start + period, 1, 1, firstDraw = true))
+        source.accept(start + period + 2, 1, 0)
+        assertNull(source.accept(start + 2 * period, 1, 0))
+        assertEquals(1L, source.accept(start + 3 * period, 1, 0)!!.total)
+    }
+
     @Test fun `overlapping UI and render thread frames count by completion time`() {
         val source = NativeFrameWindow(start, epoch)
         source.accept(start + 890_000_000, 8_000_000, 0)

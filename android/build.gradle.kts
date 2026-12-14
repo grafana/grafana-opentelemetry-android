@@ -46,7 +46,9 @@ dependencies {
 
     // The pinned Android agent already supplies its screen tracker and AndroidX fragments at runtime.
     compileOnly("io.opentelemetry.android:services") { isTransitive = false }
-    compileOnly("androidx.fragment:fragment:1.9.1") { isTransitive = false }
+    val fragment = "androidx.fragment:fragment:1.9.1"
+    compileOnly(fragment)
+    testCompileOnly(fragment)
 
     testImplementation(libs.junit)
     testImplementation(libs.opentelemetry.android.core)

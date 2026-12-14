@@ -6,8 +6,11 @@ import android.os.Looper
 import android.view.FrameMetrics
 import android.view.View
 import android.view.Window
+import androidx.fragment.app.Fragment
+import androidx.fragment.app.FragmentActivity
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.verify
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.session.Session
 import io.opentelemetry.api.common.AttributeKey
@@ -23,6 +26,7 @@ import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
@@ -88,8 +92,16 @@ class NativeFrameReportingTest {
         session.onSessionStarted(next, mockk())
     }
 
-    private fun deliver(callback: Window.OnFrameMetricsAvailableListener, start: Long, duration: Long, drops: Int = 0, drainMain: Boolean = true) {
+    private fun deliver(
+        callback: Window.OnFrameMetricsAvailableListener,
+        start: Long,
+        duration: Long,
+        drops: Int = 0,
+        drainMain: Boolean = true,
+        firstDraw: Boolean = false,
+    ) {
         val metrics = mockk<FrameMetrics>()
+        every { metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) } returns if (firstDraw) 1L else 0L
         every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } returns start
         every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns duration
         callback.onFrameMetricsAvailable(window, metrics, drops)
@@ -99,6 +111,55 @@ class NativeFrameReportingTest {
     @Test fun `frame reports can be collected while the main looper is blocked`() {
         reporting.onActivityResumed(activity)
         assertNotSame(Looper.getMainLooper(), handlers.single().looper)
+    }
+
+    @Test fun `first draws do not count as frozen or add to the eligible total`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start, 900_000_000, firstDraw = true)
+        deliver(callback, start + 1_000_000_000, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+
+        assertEquals(2, events.size)
+        assertTrue(events.all { it.eventName == "faro.jank.coverage" })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 1L })
+    }
+
+    @Test fun `a fragment host reports activity frames and starts fresh after a fragment leaves`() {
+        Robolectric.buildActivity(FragmentActivity::class.java).setup().use { controller ->
+            val manager = controller.get().supportFragmentManager
+            val host = mockk<FragmentActivity>()
+            every { host.window } returns window
+            every { host.supportFragmentManager } returns manager
+            screen = host.javaClass.simpleName
+            val initial = Fragment()
+            manager.beginTransaction().add(initial, "initial").commitNow()
+            reporting.onActivityResumed(host)
+            assertTrue(listeners.isEmpty())
+            manager.beginTransaction().remove(initial).commitNow()
+            val old = listeners.single()
+            val start = System.nanoTime()
+            deliver(old, start, 900_000_000)
+            deliver(old, start + 31_000_000_000, 1, drainMain = false)
+
+            // A round trip between callbacks must invalidate the queued pair even if the name matches.
+            val fragment = Fragment()
+            manager.beginTransaction().add(fragment, "detail").commitNow()
+            verify { window.removeOnFrameMetricsAvailableListener(old) }
+            assertEquals(1, listeners.size)
+            manager.beginTransaction().remove(fragment).commitNow()
+            assertEquals(2, listeners.size)
+            val current = listeners.last()
+            val resumed = System.nanoTime()
+            deliver(old, resumed, 900_000_000, drops = 1)
+            assertTrue(events.isEmpty())
+            deliver(current, resumed, 20_000_000)
+            deliver(current, resumed + 31_000_000_000, 1)
+            assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
+            assertEquals(screen, events.first().attributes.get(AttributeKey.stringKey("app.screen.name")))
+            reporting.onActivityPaused(host)
+        }
     }
 
     @Test fun `completed windows queued before pause or session rotation are not exported`() {

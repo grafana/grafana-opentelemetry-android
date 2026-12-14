@@ -10,7 +10,9 @@ import android.os.Looper
 import android.view.FrameMetrics
 import android.view.ViewTreeObserver
 import android.view.Window
+import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
+import androidx.fragment.app.FragmentManager
 import io.opentelemetry.android.Incubating
 import io.opentelemetry.android.IncubatingOpenTelemetryRum
 import io.opentelemetry.android.OpenTelemetryRum
@@ -95,7 +97,7 @@ internal class NativeFrameReporting(
     override fun onActivitySaveInstanceState(activity: Activity, state: Bundle) = Unit
 
     private fun selectSurface() {
-        val selected = resumed.singleOrNull()?.takeUnless { FragmentActivity::class.java.isInstance(it) }
+        val selected = resumed.singleOrNull()
         if (watched?.activity === selected) return
         watched?.remove()
         watched = null
@@ -119,20 +121,30 @@ internal class NativeFrameReporting(
         if (Looper.myLooper() == main.looper) remove.run() else main.post(remove)
     }
 
-    private inner class Surface(val activity: Activity) : ViewTreeObserver.OnWindowFocusChangeListener {
+    private inner class Surface(val activity: Activity) :
+        FragmentManager.FragmentLifecycleCallbacks(), ViewTreeObserver.OnWindowFocusChangeListener {
         private val window = activity.window
         private val decor = window.decorView
         private val view = activity.javaClass.simpleName
+        private val fragmentManager = (activity as? FragmentActivity)?.supportFragmentManager
         @Volatile private var listener: Frames? = null
 
         fun add() {
+            fragmentManager?.registerFragmentLifecycleCallbacks(this, false)
             decor.viewTreeObserver.addOnWindowFocusChangeListener(this)
+            onWindowFocusChanged(decor.hasWindowFocus())
+        }
+
+        // A fragment can take over and leave between frame callbacks without a focus change.
+        override fun onFragmentResumed(fm: FragmentManager, f: Fragment) = detach()
+
+        override fun onFragmentPaused(fm: FragmentManager, f: Fragment) {
             onWindowFocusChanged(decor.hasWindowFocus())
         }
 
         override fun onWindowFocusChanged(hasFocus: Boolean) {
             if (closed || watched !== this) return
-            if (!hasFocus) {
+            if (!hasFocus || fragmentManager?.fragments?.any { it.isResumed } == true) {
                 detach()
             } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
                 // Initialize the ordinary upstream session before registering the listener.
@@ -153,6 +165,7 @@ internal class NativeFrameReporting(
         }
 
         fun remove() {
+            fragmentManager?.unregisterFragmentLifecycleCallbacks(this)
             if (decor.viewTreeObserver.isAlive) decor.viewTreeObserver.removeOnWindowFocusChangeListener(this)
             detach()
         }
@@ -197,6 +210,7 @@ internal class NativeFrameReporting(
                     metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
                     metrics.getMetric(FrameMetrics.TOTAL_DURATION),
                     dropped,
+                    firstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L,
                 ) ?: return
                 // Only completed windows move to main. Serialize publication with activity/focus
                 // changes and recheck ownership because getting the upstream ID can expire it.
