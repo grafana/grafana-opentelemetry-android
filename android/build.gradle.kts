@@ -46,9 +46,20 @@ dependencies {
 
     // The pinned Android agent already supplies its screen tracker and AndroidX fragments at runtime.
     compileOnly("io.opentelemetry.android:services") { isTransitive = false }
-    val fragment = "androidx.fragment:fragment:1.9.1"
-    compileOnly(fragment)
-    testCompileOnly(fragment)
+    // Kotlin also needs FragmentActivity's supertypes and nullability annotations.
+    // Match the agent's runtime versions without pulling in Fragment's older dependency tree.
+    listOf(
+        "androidx.fragment:fragment:1.9.1",
+        "androidx.activity:activity:1.8.1",
+        "androidx.core:core:1.18.0",
+        "androidx.lifecycle:lifecycle-common:2.11.0",
+        "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
+        "androidx.savedstate:savedstate:1.4.0",
+        "org.jspecify:jspecify:1.0.0",
+    ).forEach {
+        compileOnly(it) { isTransitive = false }
+        testCompileOnly(it) { isTransitive = false }
+    }
 
     testImplementation(libs.junit)
     testImplementation(libs.opentelemetry.android.core)

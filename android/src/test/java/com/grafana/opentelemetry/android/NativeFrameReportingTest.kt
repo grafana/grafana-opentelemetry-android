@@ -162,6 +162,54 @@ class NativeFrameReportingTest {
         }
     }
 
+    @Test fun `a postponed fragment replacement cannot report a window under the activity name`() {
+        Robolectric.buildActivity(FragmentActivity::class.java).setup().use { controller ->
+            val manager = controller.get().supportFragmentManager
+            val host = mockk<FragmentActivity>()
+            every { host.window } returns window
+            every { host.supportFragmentManager } returns manager
+            screen = host.javaClass.simpleName
+            reporting.onActivityResumed(host)
+            val original = listeners.single()
+            val outgoing = Fragment(android.R.layout.simple_list_item_1)
+            manager.beginTransaction().add(android.R.id.content, outgoing).commitNow()
+            assertTrue(outgoing.isResumed)
+            verify { window.removeOnFrameMetricsAvailableListener(original) }
+
+            val incoming = Fragment(android.R.layout.simple_list_item_1)
+            incoming.postponeEnterTransition()
+            manager.beginTransaction().setReorderingAllowed(true)
+                .replace(android.R.id.content, incoming).commitNow()
+            assertFalse(outgoing.isResumed)
+            assertFalse(incoming.isResumed)
+            assertNotNull(incoming.view)
+            // Upstream can report the activity name throughout the postponed transition.
+            val postponed = System.nanoTime()
+            deliver(listeners.last(), postponed, 20_000_000)
+            deliver(listeners.last(), postponed + 31_000_000_000, 1)
+            assertFalse(incoming.isResumed)
+            assertTrue(events.isEmpty())
+            assertSame(original, listeners.single())
+
+            // A fresh observer must also recognize views that already exist.
+            reporting.onActivityPaused(host)
+            reporting.onActivityResumed(host)
+            assertSame(original, listeners.single())
+
+            incoming.startPostponedEnterTransition()
+            shadowOf(Looper.getMainLooper()).idle()
+            assertTrue(incoming.isResumed)
+            manager.beginTransaction().remove(incoming).commitNow()
+            val current = listeners.last()
+            assertNotSame(original, current)
+            val start = System.nanoTime()
+            deliver(current, start, 20_000_000)
+            deliver(current, start + 31_000_000_000, 1)
+            assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
+            reporting.onActivityPaused(host)
+        }
+    }
+
     @Test fun `completed windows queued before pause or session rotation are not exported`() {
         reporting.onActivityResumed(activity)
         fun queueWindow() {

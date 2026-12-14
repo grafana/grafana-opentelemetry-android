@@ -65,11 +65,11 @@ fun Application.startTelemetry(endpoint: String) {
 On API 26 and newer, the preview replaces the upstream slow-rendering reporter when using
 the package's session manager. It observes a single resumed, focused, hardware-rendered
 native activity and uses the upstream activity screen name. This includes `FragmentActivity`
-and `AppCompatActivity` when the activity owns the screen. A resumed AndroidX fragment
-ends the current observation. Reporting resumes with a fresh window only when the activity
-has focus, no fragment is resumed and upstream reports the activity name again. If upstream
-still reports a fragment after it leaves, the SDK withholds counts to avoid attributing them
-to the wrong screen. Leave the preview off if you need upstream reporting on fragment screens.
+and `AppCompatActivity` when the activity owns the screen. The SDK skips activity counts
+while an AndroidX fragment has a view or is resumed, including during postponed transitions.
+Reporting starts a fresh window when the activity regains focus and screen ownership.
+If upstream still reports a fragment name, the SDK withholds counts until it sees the
+activity name again. Leave the preview off if you need upstream reporting on fragment screens.
 
 Multiple resumed activities and windows without stable session and screen attribution have
 no preview coverage. Treat each view as an activity window. Compose destinations, React
