@@ -13,15 +13,15 @@ The implementation and original unit tests were extracted from
 [`mobile-o11y-demo` #110](https://github.com/grafana/mobile-o11y-demo/pull/110), using the module at
 [source revision `fa6ddbb`](https://github.com/grafana/mobile-o11y-demo/tree/fa6ddbb869696b3a62413dd3889ac7944018724d/Mobiles/android/grafana-opentelemetry-android).
 This repository adds a standalone build, API checks and a separate package consumer.
-The semantic-convention default now matches upstream (`true`), with an explicit `false` opt-out
-for legacy names and regression coverage for both paths. It does not add new session-management
-behavior.
+The semantic-convention default matches upstream (`true`), with an explicit `false` opt-out
+for legacy names. The package also configures the private-preview session behavior described in
+the [Android module guide](android/README.md). This source integration has not been released.
 
 ## Usage
 
 See [configuration and initialization](android/README.md) for requirements, defaults and the
-experimental upstream configuration hook. The package uses the `1.7.0-alpha` OpenTelemetry Android
-BOM, which selects `android-agent` `1.7.0`.
+experimental upstream configuration hook. The package uses the `1.9.0-alpha` OpenTelemetry Android
+BOM, which selects `android-agent` `1.9.0`.
 
 ```kotlin
 val rum = GrafanaOtel.initialize(
