@@ -1,6 +1,8 @@
 package com.grafana.opentelemetry.android
 
 import android.app.Application
+import android.os.Build
+import io.opentelemetry.android.Incubating
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.agent.OpenTelemetryRumInitializer
 import io.opentelemetry.android.agent.dsl.DiskBufferingConfigurationSpec
@@ -13,6 +15,8 @@ import io.opentelemetry.api.common.AttributeKey
 import io.opentelemetry.api.common.Attributes
 import io.opentelemetry.sdk.common.Clock
 import io.opentelemetry.sdk.resources.ResourceBuilder
+import io.opentelemetry.sdk.trace.samplers.Sampler
+import java.io.File
 import kotlin.time.toKotlinDuration
 
 /**
@@ -35,7 +39,7 @@ annotation class ExperimentalGrafanaOtelApi
  */
 @OptIn(ExperimentalGrafanaOtelApi::class)
 object GrafanaOtel {
-    private val initialization = SingleInitialization<OpenTelemetryRum>()
+    private val sessions = SessionInstaller()
 
     /**
      * Initializes the upstream Android RUM SDK and returns its native runtime object.
@@ -60,7 +64,7 @@ object GrafanaOtel {
      * [configureUpstream] runs after the Grafana defaults. It exposes selected upstream SDK
      * settings and makes resource customization additive so required Grafana attributes remain.
      * Metrics remain disabled after this callback because Faro OTLP ingest accepts logs and traces
-     * only; configuring a metrics endpoint in [configureUpstream] has no effect in this spike.
+     * only; configuring a metrics endpoint in [configureUpstream] has no effect in this package.
      */
     @ExperimentalGrafanaOtelApi
     @JvmSynthetic
@@ -73,21 +77,33 @@ object GrafanaOtel {
 
     /** Returns the process-wide runtime after successful initialization. */
     @JvmStatic
-    fun getInstanceOrNull(): OpenTelemetryRum? = initialization.getOrNull()
+    fun getInstanceOrNull(): OpenTelemetryRum? = sessions.getOrNull()?.rum
 
     private fun initializeOnce(
         application: Application,
         configuration: GrafanaOtelConfiguration,
         configureUpstream: GrafanaOtelUpstreamConfiguration.() -> Unit,
-    ): OpenTelemetryRum =
-        initialization.getOrInitialize {
-            OpenTelemetryRumInitializer.initialize(application) {
-                applyGrafanaOtelConfiguration(configuration, configureUpstream)
+    ): OpenTelemetryRum {
+        sessions.getOrNull()?.let { return it.rum }
+        val processName = currentProcessName(application)
+        return sessions.initialize(File(application.noBackupFilesDir, "grafana-sessions"), processName) { configure ->
+            var frameSession: FrameSession? = null
+            val rum = OpenTelemetryRumInitializer.initialize(application) {
+                applyGrafanaOtelConfiguration(configuration) {
+                    configureUpstream()
+                    configure()
+                    configureSessionProcess(application, processName)
+                    frameSession = configureNativeFrameWindows(configuration.nativeFrameWindowsEnabled, Build.VERSION.SDK_INT)
+                }
             }
-        }
+            if (Build.VERSION.SDK_INT >= 26) {
+                frameSession?.let { withNativeFrameReporting(application, rum, it) } ?: rum
+            } else rum
+        }.rum
+    }
 }
 
-@OptIn(ExperimentalGrafanaOtelApi::class)
+@OptIn(ExperimentalGrafanaOtelApi::class, Incubating::class)
 @JvmSynthetic
 internal fun OpenTelemetryConfiguration.applyGrafanaOtelConfiguration(
     configuration: GrafanaOtelConfiguration,
@@ -121,6 +137,8 @@ internal fun OpenTelemetryConfiguration.applyGrafanaOtelConfiguration(
             put(AttributeKey.stringKey("service.version"), it)
         }
     }
+    // Private preview keeps spans even when an incoming parent is unsampled.
+    upstreamConfiguration.sdkConfiguration.sampler { trace { Sampler.alwaysOn() } }
     // Faro OTLP ingest currently accepts logs and traces only.
     disableMetrics()
 }
@@ -135,6 +153,9 @@ class GrafanaOtelUpstreamConfiguration private constructor(
     private val delegate: OpenTelemetryConfiguration,
 ) {
     private val resourceActions = mutableListOf<ResourceBuilder.() -> Unit>()
+
+    @get:JvmSynthetic
+    internal val sdkConfiguration: OpenTelemetryConfiguration get() = delegate
 
     var clock: Clock
         get() = delegate.clock

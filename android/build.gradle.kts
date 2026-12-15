@@ -12,7 +12,7 @@ android {
     compileSdk = 37
 
     defaultConfig {
-        minSdk = 23
+        minSdk = 24
     }
 
     compileOptions {
@@ -23,6 +23,12 @@ android {
     kotlin {
         compilerOptions {
             jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11
+        }
+    }
+    testOptions.unitTests {
+        isIncludeAndroidResources = true
+        all {
+            it.systemProperty("session.lockProbe", file("src/test/resources/LockProbe.java").absolutePath)
         }
     }
     publishing {
@@ -38,9 +44,31 @@ dependencies {
     api(platform(libs.opentelemetry.android.bom))
     api(libs.opentelemetry.android.agent)
 
+    // The pinned Android agent already supplies its screen tracker and AndroidX fragments at runtime.
+    compileOnly("io.opentelemetry.android:services") { isTransitive = false }
+    // Kotlin also needs FragmentActivity's supertypes and nullability annotations.
+    // Match the agent's runtime versions without pulling in Fragment's older dependency tree.
+    listOf(
+        "androidx.fragment:fragment:1.9.1",
+        "androidx.activity:activity:1.8.1",
+        "androidx.core:core:1.18.0",
+        "androidx.lifecycle:lifecycle-common:2.11.0",
+        "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
+        "androidx.savedstate:savedstate:1.4.0",
+        "org.jspecify:jspecify:1.0.0",
+    ).forEach {
+        compileOnly(it) { isTransitive = false }
+        testCompileOnly(it) { isTransitive = false }
+    }
+
     testImplementation(libs.junit)
     testImplementation(libs.opentelemetry.android.core)
     testImplementation(libs.opentelemetry.android.semconv)
+    testImplementation("io.opentelemetry.android:services")
+    testImplementation("io.mockk:mockk:1.14.11")
+    testImplementation("org.robolectric:robolectric:4.18.1")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
+    testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
 }
 
 val apiValidatorClasspath by configurations.creating
