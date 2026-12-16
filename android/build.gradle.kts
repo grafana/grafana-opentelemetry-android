@@ -67,7 +67,7 @@ dependencies {
     testImplementation("io.opentelemetry.android:services")
     testImplementation("io.mockk:mockk:1.14.13")
     testImplementation("org.robolectric:robolectric:4.18.1")
-    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
+    testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.1")
     testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
 }
 
