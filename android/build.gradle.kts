@@ -47,15 +47,15 @@ dependencies {
     // The pinned Android agent already supplies its screen tracker and AndroidX fragments at runtime.
     compileOnly("io.opentelemetry.android:services") { isTransitive = false }
     // Kotlin also needs FragmentActivity's supertypes and nullability annotations.
-    // Match the agent's runtime versions without pulling in Fragment's older dependency tree.
+    // Their versions come from the agent's runtime classpath, without Fragment's older dependency tree.
     listOf(
-        "androidx.fragment:fragment:1.9.1",
-        "androidx.activity:activity:1.8.1",
-        "androidx.core:core:1.18.0",
-        "androidx.lifecycle:lifecycle-common:2.11.0",
-        "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
-        "androidx.savedstate:savedstate:1.4.0",
-        "org.jspecify:jspecify:1.0.0",
+        "androidx.fragment:fragment",
+        "androidx.activity:activity",
+        "androidx.core:core",
+        "androidx.lifecycle:lifecycle-common",
+        "androidx.lifecycle:lifecycle-viewmodel",
+        "androidx.savedstate:savedstate",
+        "org.jspecify:jspecify",
     ).forEach {
         compileOnly(it) { isTransitive = false }
         testCompileOnly(it) { isTransitive = false }
@@ -69,6 +69,15 @@ dependencies {
     testImplementation("org.robolectric:robolectric:4.18.1")
     testImplementation("com.squareup.okhttp3:mockwebserver3:5.5.0")
     testImplementation("io.opentelemetry.proto:opentelemetry-proto:1.11.1-alpha")
+}
+
+// Compile against the versions the agent brings at runtime, so the compile-only AndroidX
+// classes above always match what apps run.
+afterEvaluate {
+    configurations.matching { it.name.endsWith("CompileClasspath") }.forEach { compile ->
+        configurations.findByName(compile.name.replace("CompileClasspath", "RuntimeClasspath"))
+            ?.let(compile::shouldResolveConsistentlyWith)
+    }
 }
 
 val apiValidatorClasspath by configurations.creating
