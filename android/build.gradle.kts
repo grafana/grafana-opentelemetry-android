@@ -55,7 +55,7 @@ dependencies {
         "androidx.lifecycle:lifecycle-common:2.11.0",
         "androidx.lifecycle:lifecycle-viewmodel:2.11.0",
         "androidx.savedstate:savedstate:1.4.0",
-        "org.jspecify:jspecify:1.0.0",
+        "org.jspecify:jspecify:1.0.1",
     ).forEach {
         compileOnly(it) { isTransitive = false }
         testCompileOnly(it) { isTransitive = false }
