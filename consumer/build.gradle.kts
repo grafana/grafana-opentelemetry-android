@@ -13,7 +13,7 @@ buildscript {
 }
 
 plugins {
-    id("com.android.application") version "9.1.1"
+    id("com.android.application") version "9.5.3"
 }
 
 android {
@@ -64,7 +64,9 @@ dependencies {
     "upstreamImplementation"("io.opentelemetry.android:android-agent")
 }
 
-configurations.matching { it.name.startsWith("_internal-unified-test-platform") }.configureEach {
+configurations.matching {
+    it.name.startsWith("_internal-unified-test-platform") || it.name == "androidLintTool"
+}.configureEach {
     file("../gradle/build-tool-dependency-floors.txt").readLines().map(String::trim)
         .filter { it.isNotEmpty() && !it.startsWith("#") }
         .forEach { dependencyConstraints.add(project.dependencies.constraints.create(it)) }
