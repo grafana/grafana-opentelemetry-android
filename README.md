@@ -41,7 +41,7 @@ Automatic OkHttp instrumentation is configured by the application, not this libr
 ## Build and Test
 
 Use JDK 17, Android SDK Platform 37.0 and Build Tools 37.0.0. Set `ANDROID_HOME` to your SDK.
-The wrapper uses Gradle 9.3.1 and the build uses AGP 9.1.1 with Kotlin 2.4.20.
+The wrapper uses Gradle 9.9.4 and the build uses AGP 9.5.3 with Kotlin 2.4.20.
 
 ```sh
 ./gradlew :android:check :android:assembleDebug :android:assembleRelease
