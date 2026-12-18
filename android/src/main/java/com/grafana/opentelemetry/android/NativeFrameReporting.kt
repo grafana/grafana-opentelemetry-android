@@ -161,15 +161,18 @@ internal class NativeFrameReporting(
                 detach()
             } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
                 // Initialize the ordinary upstream session before registering the listener.
-                val frames = Frames(System.nanoTime())
                 try {
                     rum.sessionProvider.getSessionId()
                     val thread = frameThread ?: HandlerThread("Grafana frame metrics").also {
                         it.start()
                         frameThread = it
                     }
+                    val frames = Frames()
+                    // Let a reentrant pause detach this exact listener during registration.
                     listener = frames
                     window.addOnFrameMetricsAvailableListener(frames, Handler(thread.looper))
+                    // Only frames starting after installation can be attributed to this owner.
+                    frames.since = System.nanoTime()
                 } catch (_: RuntimeException) {
                     // A window without an attached renderer cannot prove coverage.
                     listener = null
@@ -194,15 +197,16 @@ internal class NativeFrameReporting(
             }
         }
 
-        private inner class Frames(var since: Long) : Window.OnFrameMetricsAvailableListener {
+        private inner class Frames : Window.OnFrameMetricsAvailableListener {
+            @Volatile var since = Long.MAX_VALUE
             private var owner: FrameSession.Owner? = null
-            private var accumulator: NativeFrameWindow? = null
-            private var viewUnavailable = false
+            @Volatile private var accumulator: NativeFrameWindow? = null
+            private var viewUnavailable = visibleScreen() != view
 
             override fun onFrameMetricsAvailable(source: Window?, metrics: FrameMetrics, dropped: Int) {
                 // Count on Android's delivery thread so a busy UI cannot fill its frame-report buffer.
                 // The session owner and the upstream visible-screen tracker support off-main reads.
-                if (closed || listener !== this || source !== window) return
+                if (closed || listener !== this || source !== window || since == Long.MAX_VALUE) return
                 val current = session.owner
                 if (current == null || visibleScreen() != view) {
                     accumulator = null
@@ -220,11 +224,11 @@ internal class NativeFrameReporting(
                     val epoch = rum.clock.now() - (System.nanoTime() - start)
                     accumulator = NativeFrameWindow(start, epoch)
                 }
-                val complete = accumulator?.accept(
+                val active = accumulator ?: return
+                val complete = active.accept(
                     metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
                     metrics.getMetric(FrameMetrics.TOTAL_DURATION),
                     dropped,
-                    firstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L,
                 ) ?: return
                 // Only completed windows move to main. Serialize publication with activity/focus
                 // changes and recheck ownership because getting the upstream ID can expire it.
@@ -232,7 +236,7 @@ internal class NativeFrameReporting(
                     if (closed || listener !== this || session.owner !== current) return@post
                     try {
                         if (rum.sessionProvider.getSessionId() == current.id && session.owner === current &&
-                            !closed && listener === this && visibleScreen() == view
+                            !closed && listener === this && visibleScreen() == view && accumulator === active
                         ) complete.emit(logger, current.id, view)
                     } catch (_: RuntimeException) {
                         // A partial pair must not be retried. Discard queued work for this registration.

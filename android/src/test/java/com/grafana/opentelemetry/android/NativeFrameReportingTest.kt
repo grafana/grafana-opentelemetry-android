@@ -113,7 +113,7 @@ class NativeFrameReportingTest {
         assertNotSame(Looper.getMainLooper(), handlers.single().looper)
     }
 
-    @Test fun `first draws do not count as frozen or add to the eligible total`() {
+    @Test fun `a fully owned frozen first draw counts exactly once`() {
         reporting.onActivityResumed(activity)
         val callback = listeners.single()
         val start = System.nanoTime()
@@ -121,9 +121,103 @@ class NativeFrameReportingTest {
         deliver(callback, start + 1_000_000_000, 8_000_000)
         deliver(callback, start + 31_000_000_000, 1)
 
+        assertEquals(listOf("faro.jank.coverage", "app.jank"), events.map { it.eventName })
+        assertEquals(listOf(0L, 1L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 2L })
+        assertEquals(0.9, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.max_duration"))!!, 0.0)
+        assertEquals(0.884, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.delay"))!!, 0.0)
+    }
+
+    @Test fun `pause during registration cannot revive a detached listener`() {
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            reporting.onActivityPaused(activity)
+        }
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start, 20_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(callback) }
+    }
+
+    @Test fun `an in-flight draw during listener installation cannot certify the new screen`() {
+        var beforeInstall = 0L
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            beforeInstall = System.nanoTime()
+            listeners.add(firstArg())
+            android.os.SystemClock.sleep(2)
+        }
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        deliver(callback, beforeInstall, 900_000_000, firstDraw = true)
+        deliver(callback, beforeInstall + 1_000_000_000, 1)
+        deliver(callback, beforeInstall + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a duplicate first draw cannot certify the period`() {
+        reporting.onActivityResumed(activity)
+        val start = System.nanoTime()
+        val callback = listeners.single()
+        repeat(2) { deliver(callback, start, 20_000_000, firstDraw = true) }
+        deliver(callback, start + 1_000_000_000, 1)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a drop on a flagged boundary suppresses both periods and recovers`() {
+        reporting.onActivityResumed(activity)
+        val start = System.nanoTime()
+        val callback = listeners.single()
+        deliver(callback, start, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 8_000_000, drops = 1, firstDraw = true)
+        deliver(callback, start + 32_000_000_000, 8_000_000)
+        deliver(callback, start + 61_000_000_000, 16_000_001)
+        assertTrue(events.isEmpty())
+        deliver(callback, start + 91_000_000_000, 1)
+        assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
+    }
+
+    @Test fun `screen first confirmed at delivery cannot claim earlier draws`() {
+        screen = "Previous"
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        android.os.SystemClock.sleep(2)
+        screen = activity.javaClass.simpleName
+        deliver(callback, start, 900_000_000, firstDraw = true)
+        deliver(callback, start + 1_000_000_000, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a screen mismatch invalidates a queued pair even after the name returns`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start, 20_000_000)
+        deliver(callback, start + 31_000_000_000, 1, drainMain = false)
+        screen = "Other"
+        deliver(callback, start + 32_000_000_000, 1, drainMain = false)
+        screen = activity.javaClass.simpleName
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `first draw across session change cannot produce a healthy window`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        setSession("second")
+        val start = session.owner!!.since
+        deliver(callback, start - 1, 900_000_000, firstDraw = true)
+        deliver(callback, start + 1_000_000_000, 1)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+        deliver(callback, start + 61_000_000_000, 1)
         assertEquals(2, events.size)
-        assertTrue(events.all { it.eventName == "faro.jank.coverage" })
-        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 1L })
+        assertTrue(events.all { it.attributes.get(AttributeKey.stringKey("session.id")) == "second" })
     }
 
     @Test fun `a fragment host reports activity frames and starts fresh after a fragment leaves`() {
@@ -152,7 +246,7 @@ class NativeFrameReportingTest {
             assertEquals(2, listeners.size)
             val current = listeners.last()
             val resumed = System.nanoTime()
-            deliver(old, resumed, 900_000_000, drops = 1)
+            deliver(old, resumed, 900_000_000, drops = 1, firstDraw = true)
             assertTrue(events.isEmpty())
             deliver(current, resumed, 20_000_000)
             deliver(current, resumed + 31_000_000_000, 1)
