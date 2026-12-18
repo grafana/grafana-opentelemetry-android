@@ -21,6 +21,10 @@ import io.opentelemetry.sdk.logs.SdkLoggerProvider
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import io.opentelemetry.sdk.logs.export.LogRecordExporter
 import io.opentelemetry.sdk.logs.export.SimpleLogRecordProcessor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -46,6 +50,7 @@ class NativeFrameReportingTest {
     private lateinit var window: Window
     private var currentSession = "first"
     private lateinit var screen: String
+    private var registrationTime = { System.nanoTime() }
 
     @Before fun setUp() {
         val app = RuntimeEnvironment.getApplication()
@@ -78,7 +83,7 @@ class NativeFrameReportingTest {
         every { rum.clock } returns Clock.getDefault()
         every { rum.sessionProvider.getSessionId() } answers { currentSession }
         setSession(currentSession)
-        reporting = NativeFrameReporting(app, rum, session) { screen }
+        reporting = NativeFrameReporting(app, rum, session, { registrationTime() }) { screen }
     }
 
     @After fun close() {
@@ -153,6 +158,47 @@ class NativeFrameReportingTest {
         assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 3L })
     }
 
+    private fun deliverDuringPublication(whileWaiting: () -> Unit = {}): FrameMetrics {
+        val metrics = mockk<FrameMetrics>()
+        var sampled = 0L
+        every { metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) } returns 1L
+        every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } answers { sampled + 1 }
+        every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns 43_000_000L
+        val delivery = FutureTask { listeners.single().onFrameMetricsAvailable(window, metrics, 0) }
+        registrationTime = {
+            sampled = System.nanoTime()
+            // Wait for actual contention, not a delay that might let publication win the race.
+            val worker = Thread(delivery)
+            val deadline = TimeSource.Monotonic.markNow() + 5.seconds
+            worker.start()
+            while (worker.state != Thread.State.BLOCKED && !delivery.isDone && deadline.hasNotPassedNow()) {
+                Thread.yield()
+            }
+            assertEquals("Callback did not wait for publication", Thread.State.BLOCKED, worker.state)
+            whileWaiting()
+            sampled
+        }
+        reporting.onActivityResumed(activity)
+        delivery.get(5, TimeUnit.SECONDS)
+        return metrics
+    }
+
+    @Test fun `a first draw delivered between sampling and publishing the start counts once`() {
+        deliverDuringPublication()
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start + 1_000_000_000, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertEquals(listOf(1L, 0L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 2L })
+    }
+
+    @Test fun `a listener detached during publication ignores the waiting callback`() {
+        val metrics = deliverDuringPublication { reporting.onActivityPaused(activity) }
+        verify(exactly = 0) { metrics.getMetric(any()) }
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(listeners.single()) }
+    }
+
     @Test fun `pause during registration cannot revive a detached listener`() {
         every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
             listeners.add(firstArg())
@@ -169,10 +215,10 @@ class NativeFrameReportingTest {
 
     @Test fun `an in-flight draw during listener installation cannot certify the new screen`() {
         var beforeInstall = 0L
+        registrationTime = { beforeInstall + 1 }
         every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
             beforeInstall = System.nanoTime()
             listeners.add(firstArg())
-            android.os.SystemClock.sleep(2)
         }
         reporting.onActivityResumed(activity)
         val callback = listeners.single()
