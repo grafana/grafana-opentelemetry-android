@@ -85,11 +85,13 @@ counts use `app.jank`; a measured zero uses `faro.jank.coverage`.
 
 Both records share the same `faro.jank.total_frames`. It counts eligible frames, including
 fast frames, that start and finish within the same focused activity, session and view.
-Frames Android marks as [first draws](https://developer.android.com/reference/android/view/FrameMetrics#FIRST_DRAW_FRAME)
-are excluded from both the total and the jank counts. The SDK still checks these callbacks
-for dropped reports. A window with only first draws emits nothing.
+A first draw with a measured start and end wholly inside foreground ownership counts
+once, just like any other frame. A first callback alone does not establish ownership.
+Android can also flag the first draw after a window layout change. The preview measures
+rendering duration, not visible stutter, so it includes those draws even when a window
+animation hides them. This differs from [Android's guidance for display jank](https://developer.android.com/reference/android/view/FrameMetrics#FIRST_DRAW_FRAME).
 
-An ordinary frame already in progress when observation starts is excluded. If it takes
+A frame already in progress when observation starts is excluded. If it takes
 more than 16 ms, the SDK discards the overlapping window. Missing callbacks can invalidate
 both sides of a reporting boundary. Incomplete observations at the end of a session, focus
 loss or activity change are discarded.

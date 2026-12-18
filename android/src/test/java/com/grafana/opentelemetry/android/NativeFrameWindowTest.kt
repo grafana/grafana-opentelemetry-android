@@ -31,27 +31,28 @@ class NativeFrameWindowTest {
         assertNotEquals(result.id, next.id)
     }
 
-    @Test fun `a slow first draw crossing observation start does not invalidate the window`() {
+    @Test fun `a slow first draw crossing observation start invalidates the window`() {
         val source = NativeFrameWindow(start, epoch)
-        source.accept(start - 1, 900_000_000, 0, firstDraw = true)
+        source.accept(start - 1, 900_000_000, 0)
         source.accept(start + 1_000_000_000, 8_000_000, 0)
-        val first = source.accept(start + period, 1, 0)!!
-        assertEquals(1L, first.total)
-        assertEquals(0L, first.frozen.count)
+        assertNull(source.accept(start + period, 1, 0))
+        assertEquals(1L, source.accept(start + 2 * period, 1, 0)!!.total)
     }
 
-    @Test fun `a first draw can close a window but cannot establish coverage by itself`() {
+    @Test fun `a frame ending at the cut belongs only to the next period`() {
         val source = NativeFrameWindow(start, epoch)
         source.accept(start, 20_000_000, 0)
-        val first = source.accept(start + period, 20_000_000, 0, firstDraw = true)!!
+        val first = source.accept(start + period - 20_000_000, 20_000_000, 0)!!
         assertEquals(1L, first.slow.count)
-        assertNull(source.accept(start + 2 * period, 1, 0))
+        val second = source.accept(start + 2 * period, 1, 0)!!
+        assertEquals(1L, second.total)
+        assertEquals(1L, second.slow.count)
     }
 
-    @Test fun `drops on a first draw invalidate both sides of the boundary`() {
+    @Test fun `drops on the first frame in a new period invalidate both sides`() {
         val source = NativeFrameWindow(start, epoch)
         source.accept(start, 1, 0)
-        assertNull(source.accept(start + period, 1, 1, firstDraw = true))
+        assertNull(source.accept(start + period, 1, 1))
         source.accept(start + period + 2, 1, 0)
         assertNull(source.accept(start + 2 * period, 1, 0))
         assertEquals(1L, source.accept(start + 3 * period, 1, 0)!!.total)

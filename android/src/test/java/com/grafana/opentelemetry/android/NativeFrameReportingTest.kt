@@ -5,11 +5,13 @@ import android.os.Handler
 import android.os.Looper
 import android.view.FrameMetrics
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.session.Session
@@ -21,6 +23,10 @@ import io.opentelemetry.sdk.logs.SdkLoggerProvider
 import io.opentelemetry.sdk.logs.data.LogRecordData
 import io.opentelemetry.sdk.logs.export.LogRecordExporter
 import io.opentelemetry.sdk.logs.export.SimpleLogRecordProcessor
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.TimeSource
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -31,6 +37,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.FrameMetricsBuilder
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
@@ -45,6 +52,7 @@ class NativeFrameReportingTest {
     private lateinit var window: Window
     private var currentSession = "first"
     private lateinit var screen: String
+    private var registrationTime = { System.nanoTime() }
 
     @Before fun setUp() {
         val app = RuntimeEnvironment.getApplication()
@@ -77,7 +85,7 @@ class NativeFrameReportingTest {
         every { rum.clock } returns Clock.getDefault()
         every { rum.sessionProvider.getSessionId() } answers { currentSession }
         setSession(currentSession)
-        reporting = NativeFrameReporting(app, rum, session) { screen }
+        reporting = NativeFrameReporting(app, rum, session, { registrationTime() }) { screen }
     }
 
     @After fun close() {
@@ -113,7 +121,7 @@ class NativeFrameReportingTest {
         assertNotSame(Looper.getMainLooper(), handlers.single().looper)
     }
 
-    @Test fun `first draws do not count as frozen or add to the eligible total`() {
+    @Test fun `a fully owned frozen first draw counts exactly once`() {
         reporting.onActivityResumed(activity)
         val callback = listeners.single()
         val start = System.nanoTime()
@@ -121,9 +129,233 @@ class NativeFrameReportingTest {
         deliver(callback, start + 1_000_000_000, 8_000_000)
         deliver(callback, start + 31_000_000_000, 1)
 
-        assertEquals(2, events.size)
-        assertTrue(events.all { it.eventName == "faro.jank.coverage" })
+        assertEquals(listOf("faro.jank.coverage", "app.jank"), events.map { it.eventName })
+        assertEquals(listOf(0L, 1L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 2L })
+        assertEquals(0.9, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.max_duration"))!!, 0.0)
+        assertEquals(0.884, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.delay"))!!, 0.0)
+    }
+
+    @Config(sdk = [26, 28, 30, 34])
+    @Test fun `first draws after layout changes use the same duration thresholds`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        listOf(8L, 43L, 836L).forEachIndexed { index, ms ->
+            val vsync = start + index * 1_000_000_000L
+            val metrics = FrameMetricsBuilder()
+                .setMetric(FrameMetrics.FIRST_DRAW_FRAME, 1L)
+                .setMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP, vsync)
+                .setMetric(FrameMetrics.VSYNC_TIMESTAMP, vsync)
+                .setMetric(FrameMetrics.DRAW_DURATION, 2_000_000L)
+                .setMetric(FrameMetrics.SYNC_DURATION, (ms - 2) * 1_000_000L)
+                .build()
+            assertEquals(1L, metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME))
+            assertEquals(2_000_000L, metrics.getMetric(FrameMetrics.DRAW_DURATION))
+            assertEquals(ms * 1_000_000L, metrics.getMetric(FrameMetrics.TOTAL_DURATION))
+            callback.onFrameMetricsAvailable(window, metrics, 0)
+        }
+        deliver(callback, start + 31_000_000_000L, 1)
+        assertEquals(listOf(1L, 1L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 3L })
+    }
+
+    private fun startDelivery(metrics: FrameMetrics): FutureTask<Unit> {
+        val callback = listeners.single()
+        val delivery = FutureTask { callback.onFrameMetricsAvailable(window, metrics, 0) }
+        val worker = Thread(delivery)
+        val deadline = TimeSource.Monotonic.markNow() + 5.seconds
+        worker.start()
+        // Wait for actual contention rather than letting a delayed worker miss the race.
+        while (worker.state != Thread.State.BLOCKED && !delivery.isDone && deadline.hasNotPassedNow()) {
+            Thread.yield()
+        }
+        assertEquals("Callback did not wait for registration", Thread.State.BLOCKED, worker.state)
+        return delivery
+    }
+
+    private fun deliverDuringPublication(whileWaiting: () -> Unit = {}): FrameMetrics {
+        val metrics = mockk<FrameMetrics>()
+        var sampled = 0L
+        every { metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) } returns 1L
+        every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } answers { sampled + 1 }
+        every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns 43_000_000L
+        lateinit var delivery: FutureTask<Unit>
+        registrationTime = {
+            sampled = System.nanoTime()
+            delivery = startDelivery(metrics)
+            whileWaiting()
+            sampled
+        }
+        reporting.onActivityResumed(activity)
+        delivery.get(5, TimeUnit.SECONDS)
+        return metrics
+    }
+
+    @Test fun `a first draw delivered between sampling and publishing the start counts once`() {
+        deliverDuringPublication()
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start + 1_000_000_000, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertEquals(listOf(1L, 0L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 2L })
+    }
+
+    @Test fun `a listener detached during publication ignores the waiting callback`() {
+        val metrics = deliverDuringPublication { reporting.onActivityPaused(activity) }
+        verify(exactly = 0) { metrics.getMetric(any()) }
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(listeners.single()) }
+    }
+
+    private fun deliverDuringRegistration(endOffset: Long, fail: Boolean = false): FrameMetrics {
+        val cutoff = System.nanoTime() + 1_000_000_000L
+        registrationTime = { cutoff }
+        val metrics = mockk<FrameMetrics>()
+        every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } returns cutoff + endOffset - 900_000_000L
+        every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns 900_000_000L
+        lateinit var delivery: FutureTask<Unit>
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            delivery = startDelivery(metrics)
+            if (fail) throw IllegalStateException("Window detached during registration")
+        }
+        reporting.onActivityResumed(activity)
+        delivery.get(5, TimeUnit.SECONDS)
+        deliver(listeners.single(), cutoff + 1_000_000_000L, 8_000_000)
+        deliver(listeners.single(), cutoff + 31_000_000_000L, 1)
+        return metrics
+    }
+
+    @Test fun `a callback during registration ending at the cutoff prevents a false healthy window`() {
+        deliverDuringRegistration(endOffset = 0)
+        assertTrue("Unexpected coverage: ${events.map { it.eventName }}", events.isEmpty())
+    }
+
+    @Test fun `a callback during registration ending before the cutoff is checked but excluded`() {
+        val metrics = deliverDuringRegistration(endOffset = -1)
+        verify(exactly = 1) { metrics.getMetric(FrameMetrics.TOTAL_DURATION) }
+        assertEquals(listOf("faro.jank.coverage", "faro.jank.coverage"), events.map { it.eventName })
         assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 1L })
+    }
+
+    @Test fun `failed registration releases the waiting callback without reading its metrics`() {
+        val metrics = deliverDuringRegistration(endOffset = 0, fail = true)
+        verify(exactly = 0) { metrics.getMetric(any()) }
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(listeners.single()) }
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `failed registration cannot clear a replacement installed after focus returns`() {
+        val focus = slot<ViewTreeObserver.OnWindowFocusChangeListener>()
+        val tree = window.decorView.viewTreeObserver
+        every { tree.addOnWindowFocusChangeListener(capture(focus)) } returns Unit
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            if (listeners.size == 1) {
+                focus.captured.onWindowFocusChanged(false)
+                focus.captured.onWindowFocusChanged(true)
+                throw IllegalStateException("Original registration failed")
+            }
+        }
+        reporting.onActivityResumed(activity)
+        assertEquals(2, listeners.size)
+        val start = System.nanoTime()
+        deliver(listeners.last(), start, 43_000_000)
+        deliver(listeners.last(), start + 31_000_000_000, 1)
+        assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
+    }
+
+    @Test fun `pause during registration cannot revive a detached listener`() {
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            reporting.onActivityPaused(activity)
+        }
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start, 20_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(callback) }
+    }
+
+    @Test fun `an in-flight draw during listener installation cannot certify the new screen`() {
+        var beforeInstall = 0L
+        registrationTime = { beforeInstall + 1 }
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            beforeInstall = System.nanoTime()
+            listeners.add(firstArg())
+        }
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        deliver(callback, beforeInstall, 900_000_000, firstDraw = true)
+        deliver(callback, beforeInstall + 1_000_000_000, 1)
+        deliver(callback, beforeInstall + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a duplicate first draw cannot certify the period`() {
+        reporting.onActivityResumed(activity)
+        val start = System.nanoTime()
+        val callback = listeners.single()
+        repeat(2) { deliver(callback, start, 20_000_000, firstDraw = true) }
+        deliver(callback, start + 1_000_000_000, 1)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a drop on a flagged boundary suppresses both periods and recovers`() {
+        reporting.onActivityResumed(activity)
+        val start = System.nanoTime()
+        val callback = listeners.single()
+        deliver(callback, start, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 8_000_000, drops = 1, firstDraw = true)
+        deliver(callback, start + 32_000_000_000, 8_000_000)
+        deliver(callback, start + 61_000_000_000, 16_000_001)
+        assertTrue(events.isEmpty())
+        deliver(callback, start + 91_000_000_000, 1)
+        assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
+    }
+
+    @Test fun `screen first confirmed at delivery cannot claim earlier draws`() {
+        screen = "Previous"
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        android.os.SystemClock.sleep(2)
+        screen = activity.javaClass.simpleName
+        deliver(callback, start, 900_000_000, firstDraw = true)
+        deliver(callback, start + 1_000_000_000, 8_000_000)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `a screen mismatch invalidates a queued pair even after the name returns`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        deliver(callback, start, 20_000_000)
+        deliver(callback, start + 31_000_000_000, 1, drainMain = false)
+        screen = "Other"
+        deliver(callback, start + 32_000_000_000, 1, drainMain = false)
+        screen = activity.javaClass.simpleName
+        shadowOf(Looper.getMainLooper()).idle()
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `first draw across session change cannot produce a healthy window`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        setSession("second")
+        val start = session.owner!!.since
+        deliver(callback, start - 1, 900_000_000, firstDraw = true)
+        deliver(callback, start + 1_000_000_000, 1)
+        deliver(callback, start + 31_000_000_000, 1)
+        assertTrue(events.isEmpty())
+        deliver(callback, start + 61_000_000_000, 1)
+        assertEquals(2, events.size)
+        assertTrue(events.all { it.attributes.get(AttributeKey.stringKey("session.id")) == "second" })
     }
 
     @Test fun `a fragment host reports activity frames and starts fresh after a fragment leaves`() {
@@ -152,7 +384,7 @@ class NativeFrameReportingTest {
             assertEquals(2, listeners.size)
             val current = listeners.last()
             val resumed = System.nanoTime()
-            deliver(old, resumed, 900_000_000, drops = 1)
+            deliver(old, resumed, 900_000_000, drops = 1, firstDraw = true)
             assertTrue(events.isEmpty())
             deliver(current, resumed, 20_000_000)
             deliver(current, resumed + 31_000_000_000, 1)

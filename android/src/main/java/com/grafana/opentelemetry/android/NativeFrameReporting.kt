@@ -75,6 +75,7 @@ internal class NativeFrameReporting(
     private val application: Application,
     private val rum: OpenTelemetryRum,
     private val session: FrameSession,
+    private val registrationTime: () -> Long = { System.nanoTime() },
     private val visibleScreen: () -> String,
 ) : Application.ActivityLifecycleCallbacks {
     private val main = Handler(Looper.getMainLooper())
@@ -160,19 +161,21 @@ internal class NativeFrameReporting(
             if (!hasFocus || fragmentsWithViews.isNotEmpty() || fragmentManager?.fragments?.any { it.isResumed } == true) {
                 detach()
             } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
-                // Initialize the ordinary upstream session before registering the listener.
-                val frames = Frames(System.nanoTime())
+                var frames: Frames? = null
                 try {
+                    // Initialize the ordinary upstream session before registering the listener.
                     rum.sessionProvider.getSessionId()
                     val thread = frameThread ?: HandlerThread("Grafana frame metrics").also {
                         it.start()
                         frameThread = it
                     }
+                    frames = Frames()
+                    // Let a reentrant pause detach this exact listener during registration.
                     listener = frames
-                    window.addOnFrameMetricsAvailableListener(frames, Handler(thread.looper))
+                    frames.install(Handler(thread.looper))
                 } catch (_: RuntimeException) {
-                    // A window without an attached renderer cannot prove coverage.
-                    listener = null
+                    // A failed installation must not detach a newer listener.
+                    if (listener === frames) detach()
                 }
             }
         }
@@ -194,12 +197,25 @@ internal class NativeFrameReporting(
             }
         }
 
-        private inner class Frames(var since: Long) : Window.OnFrameMetricsAvailableListener {
+        private inner class Frames : Window.OnFrameMetricsAvailableListener {
+            @Volatile private var since = Long.MAX_VALUE
             private var owner: FrameSession.Owner? = null
-            private var accumulator: NativeFrameWindow? = null
-            private var viewUnavailable = false
+            @Volatile private var accumulator: NativeFrameWindow? = null
+            private var viewUnavailable = visibleScreen() != view
+
+            // Android can post to the frame thread before registration returns.
+            // Hold the lock from before attachment, but start ownership only after it.
+            @Synchronized
+            fun install(handler: Handler) {
+                window.addOnFrameMetricsAvailableListener(this, handler)
+                since = registrationTime()
+            }
 
             override fun onFrameMetricsAvailable(source: Window?, metrics: FrameMetrics, dropped: Int) {
+                if (since == Long.MAX_VALUE) {
+                    // After install releases the lock, an unset timestamp means it failed.
+                    synchronized(this) { if (since == Long.MAX_VALUE) return }
+                }
                 // Count on Android's delivery thread so a busy UI cannot fill its frame-report buffer.
                 // The session owner and the upstream visible-screen tracker support off-main reads.
                 if (closed || listener !== this || source !== window) return
@@ -220,11 +236,11 @@ internal class NativeFrameReporting(
                     val epoch = rum.clock.now() - (System.nanoTime() - start)
                     accumulator = NativeFrameWindow(start, epoch)
                 }
-                val complete = accumulator?.accept(
+                val active = accumulator ?: return
+                val complete = active.accept(
                     metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP),
                     metrics.getMetric(FrameMetrics.TOTAL_DURATION),
                     dropped,
-                    firstDraw = metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) == 1L,
                 ) ?: return
                 // Only completed windows move to main. Serialize publication with activity/focus
                 // changes and recheck ownership because getting the upstream ID can expire it.
@@ -232,7 +248,7 @@ internal class NativeFrameReporting(
                     if (closed || listener !== this || session.owner !== current) return@post
                     try {
                         if (rum.sessionProvider.getSessionId() == current.id && session.owner === current &&
-                            !closed && listener === this && visibleScreen() == view
+                            !closed && listener === this && visibleScreen() == view && accumulator === active
                         ) complete.emit(logger, current.id, view)
                     } catch (_: RuntimeException) {
                         // A partial pair must not be retried. Discard queued work for this registration.
