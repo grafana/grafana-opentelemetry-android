@@ -161,21 +161,21 @@ internal class NativeFrameReporting(
             if (!hasFocus || fragmentsWithViews.isNotEmpty() || fragmentManager?.fragments?.any { it.isResumed } == true) {
                 detach()
             } else if (listener == null && view.isNotBlank() && decor.isHardwareAccelerated) {
-                // Initialize the ordinary upstream session before registering the listener.
+                var frames: Frames? = null
                 try {
+                    // Initialize the ordinary upstream session before registering the listener.
                     rum.sessionProvider.getSessionId()
                     val thread = frameThread ?: HandlerThread("Grafana frame metrics").also {
                         it.start()
                         frameThread = it
                     }
-                    val frames = Frames()
+                    frames = Frames()
                     // Let a reentrant pause detach this exact listener during registration.
                     listener = frames
-                    window.addOnFrameMetricsAvailableListener(frames, Handler(thread.looper))
-                    frames.markInstalled()
+                    frames.install(Handler(thread.looper))
                 } catch (_: RuntimeException) {
-                    // A window without an attached renderer cannot prove coverage.
-                    listener = null
+                    // A failed installation must not detach a newer listener.
+                    if (listener === frames) detach()
                 }
             }
         }
@@ -203,14 +203,17 @@ internal class NativeFrameReporting(
             @Volatile private var accumulator: NativeFrameWindow? = null
             private var viewUnavailable = visibleScreen() != view
 
-            // Keep the post-registration sample and its publication atomic for early callbacks.
+            // Android can post to the frame thread before registration returns.
+            // Hold the lock from before attachment, but start ownership only after it.
             @Synchronized
-            fun markInstalled() {
+            fun install(handler: Handler) {
+                window.addOnFrameMetricsAvailableListener(this, handler)
                 since = registrationTime()
             }
 
             override fun onFrameMetricsAvailable(source: Window?, metrics: FrameMetrics, dropped: Int) {
                 if (since == Long.MAX_VALUE) {
+                    // After install releases the lock, an unset timestamp means it failed.
                     synchronized(this) { if (since == Long.MAX_VALUE) return }
                 }
                 // Count on Android's delivery thread so a busy UI cannot fill its frame-report buffer.

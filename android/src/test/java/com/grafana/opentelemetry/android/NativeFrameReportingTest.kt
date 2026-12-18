@@ -5,11 +5,13 @@ import android.os.Handler
 import android.os.Looper
 import android.view.FrameMetrics
 import android.view.View
+import android.view.ViewTreeObserver
 import android.view.Window
 import androidx.fragment.app.Fragment
 import androidx.fragment.app.FragmentActivity
 import io.mockk.every
 import io.mockk.mockk
+import io.mockk.slot
 import io.mockk.verify
 import io.opentelemetry.android.OpenTelemetryRum
 import io.opentelemetry.android.session.Session
@@ -158,23 +160,30 @@ class NativeFrameReportingTest {
         assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 3L })
     }
 
+    private fun startDelivery(metrics: FrameMetrics): FutureTask<Unit> {
+        val callback = listeners.single()
+        val delivery = FutureTask { callback.onFrameMetricsAvailable(window, metrics, 0) }
+        val worker = Thread(delivery)
+        val deadline = TimeSource.Monotonic.markNow() + 5.seconds
+        worker.start()
+        // Wait for actual contention rather than letting a delayed worker miss the race.
+        while (worker.state != Thread.State.BLOCKED && !delivery.isDone && deadline.hasNotPassedNow()) {
+            Thread.yield()
+        }
+        assertEquals("Callback did not wait for registration", Thread.State.BLOCKED, worker.state)
+        return delivery
+    }
+
     private fun deliverDuringPublication(whileWaiting: () -> Unit = {}): FrameMetrics {
         val metrics = mockk<FrameMetrics>()
         var sampled = 0L
         every { metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME) } returns 1L
         every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } answers { sampled + 1 }
         every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns 43_000_000L
-        val delivery = FutureTask { listeners.single().onFrameMetricsAvailable(window, metrics, 0) }
+        lateinit var delivery: FutureTask<Unit>
         registrationTime = {
             sampled = System.nanoTime()
-            // Wait for actual contention, not a delay that might let publication win the race.
-            val worker = Thread(delivery)
-            val deadline = TimeSource.Monotonic.markNow() + 5.seconds
-            worker.start()
-            while (worker.state != Thread.State.BLOCKED && !delivery.isDone && deadline.hasNotPassedNow()) {
-                Thread.yield()
-            }
-            assertEquals("Callback did not wait for publication", Thread.State.BLOCKED, worker.state)
+            delivery = startDelivery(metrics)
             whileWaiting()
             sampled
         }
@@ -197,6 +206,64 @@ class NativeFrameReportingTest {
         val metrics = deliverDuringPublication { reporting.onActivityPaused(activity) }
         verify(exactly = 0) { metrics.getMetric(any()) }
         verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(listeners.single()) }
+    }
+
+    private fun deliverDuringRegistration(endOffset: Long, fail: Boolean = false): FrameMetrics {
+        val cutoff = System.nanoTime() + 1_000_000_000L
+        registrationTime = { cutoff }
+        val metrics = mockk<FrameMetrics>()
+        every { metrics.getMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP) } returns cutoff + endOffset - 900_000_000L
+        every { metrics.getMetric(FrameMetrics.TOTAL_DURATION) } returns 900_000_000L
+        lateinit var delivery: FutureTask<Unit>
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            delivery = startDelivery(metrics)
+            if (fail) throw IllegalStateException("Window detached during registration")
+        }
+        reporting.onActivityResumed(activity)
+        delivery.get(5, TimeUnit.SECONDS)
+        deliver(listeners.single(), cutoff + 1_000_000_000L, 8_000_000)
+        deliver(listeners.single(), cutoff + 31_000_000_000L, 1)
+        return metrics
+    }
+
+    @Test fun `a callback during registration ending at the cutoff prevents a false healthy window`() {
+        deliverDuringRegistration(endOffset = 0)
+        assertTrue("Unexpected coverage: ${events.map { it.eventName }}", events.isEmpty())
+    }
+
+    @Test fun `a callback during registration ending before the cutoff is checked but excluded`() {
+        val metrics = deliverDuringRegistration(endOffset = -1)
+        verify(exactly = 1) { metrics.getMetric(FrameMetrics.TOTAL_DURATION) }
+        assertEquals(listOf("faro.jank.coverage", "faro.jank.coverage"), events.map { it.eventName })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 1L })
+    }
+
+    @Test fun `failed registration releases the waiting callback without reading its metrics`() {
+        val metrics = deliverDuringRegistration(endOffset = 0, fail = true)
+        verify(exactly = 0) { metrics.getMetric(any()) }
+        verify(exactly = 1) { window.removeOnFrameMetricsAvailableListener(listeners.single()) }
+        assertTrue(events.isEmpty())
+    }
+
+    @Test fun `failed registration cannot clear a replacement installed after focus returns`() {
+        val focus = slot<ViewTreeObserver.OnWindowFocusChangeListener>()
+        val tree = window.decorView.viewTreeObserver
+        every { tree.addOnWindowFocusChangeListener(capture(focus)) } returns Unit
+        every { window.addOnFrameMetricsAvailableListener(any(), any<Handler>()) } answers {
+            listeners.add(firstArg())
+            if (listeners.size == 1) {
+                focus.captured.onWindowFocusChanged(false)
+                focus.captured.onWindowFocusChanged(true)
+                throw IllegalStateException("Original registration failed")
+            }
+        }
+        reporting.onActivityResumed(activity)
+        assertEquals(2, listeners.size)
+        val start = System.nanoTime()
+        deliver(listeners.last(), start, 43_000_000)
+        deliver(listeners.last(), start + 31_000_000_000, 1)
+        assertEquals(listOf("app.jank", "faro.jank.coverage"), events.map { it.eventName })
     }
 
     @Test fun `pause during registration cannot revive a detached listener`() {
