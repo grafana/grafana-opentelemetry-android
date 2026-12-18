@@ -31,6 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.FrameMetricsBuilder
 
 @RunWith(RobolectricTestRunner::class)
 @Config(manifest = Config.NONE, sdk = [34])
@@ -126,6 +127,30 @@ class NativeFrameReportingTest {
         assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 2L })
         assertEquals(0.9, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.max_duration"))!!, 0.0)
         assertEquals(0.884, events.last().attributes.get(AttributeKey.doubleKey("faro.jank.delay"))!!, 0.0)
+    }
+
+    @Config(sdk = [26, 28, 30, 34])
+    @Test fun `first draws after layout changes use the same duration thresholds`() {
+        reporting.onActivityResumed(activity)
+        val callback = listeners.single()
+        val start = System.nanoTime()
+        listOf(8L, 43L, 836L).forEachIndexed { index, ms ->
+            val vsync = start + index * 1_000_000_000L
+            val metrics = FrameMetricsBuilder()
+                .setMetric(FrameMetrics.FIRST_DRAW_FRAME, 1L)
+                .setMetric(FrameMetrics.INTENDED_VSYNC_TIMESTAMP, vsync)
+                .setMetric(FrameMetrics.VSYNC_TIMESTAMP, vsync)
+                .setMetric(FrameMetrics.DRAW_DURATION, 2_000_000L)
+                .setMetric(FrameMetrics.SYNC_DURATION, (ms - 2) * 1_000_000L)
+                .build()
+            assertEquals(1L, metrics.getMetric(FrameMetrics.FIRST_DRAW_FRAME))
+            assertEquals(2_000_000L, metrics.getMetric(FrameMetrics.DRAW_DURATION))
+            assertEquals(ms * 1_000_000L, metrics.getMetric(FrameMetrics.TOTAL_DURATION))
+            callback.onFrameMetricsAvailable(window, metrics, 0)
+        }
+        deliver(callback, start + 31_000_000_000L, 1)
+        assertEquals(listOf(1L, 1L), events.map { it.attributes.get(AttributeKey.longKey("app.jank.frame_count")) })
+        assertTrue(events.all { it.attributes.get(AttributeKey.longKey("faro.jank.total_frames")) == 3L })
     }
 
     @Test fun `pause during registration cannot revive a detached listener`() {
