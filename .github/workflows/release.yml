@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       stage_on_central:
-        description: Upload a signed release to Central for manual publishing (select its vX.Y.Z tag)
+        description: Upload to Central for manual publishing (select the vX.Y.Z or vX.Y.Z-beta.N tag)
         type: boolean
         default: false
         required: true

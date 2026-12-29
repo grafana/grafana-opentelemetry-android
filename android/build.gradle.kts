@@ -134,8 +134,12 @@ val javadocJar by tasks.registering(Jar::class) {
 val centralPublishing = providers.gradleProperty("publishToCentral").orNull == "true"
 mavenPublishing {
     if (centralPublishing) {
-        check(version.toString().matches(Regex("(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)"))) {
-            "Maven Central publishing requires a stable release version in version.txt"
+        val number = "(0|[1-9][0-9]*)"
+        val releaseVersion = Regex("""$number\.$number\.$number(-beta\.[1-9][0-9]*)?""")
+        // The root build trims whitespace, but a release must match the raw tag input.
+        val requested = rootProject.file("version.txt").readLines().singleOrNull()
+        check(requested != null && requested == version.toString() && releaseVersion.matches(requested)) {
+            "Maven Central publishing requires X.Y.Z or X.Y.Z-beta.N (N starts at 1) in version.txt"
         }
         publishToMavenCentral(automaticRelease = false)
     }

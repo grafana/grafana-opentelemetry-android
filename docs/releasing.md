@@ -50,16 +50,23 @@ when unset. No workflow in this change automatically publishes to Maven Central.
 
 ## Prepare and stage a version
 
-1. Agree the first version, then include a one-off `Release-As: X.Y.Z` footer with that version in
-   a merged commit message. Release Please's default bump preserves the `-dev` suffix; it must not
-   choose the first stable release for us. The current `0.0.0-dev` is only a bootstrap value.
-   Release Please prepares `version.txt`, the changelog and manifest on a release PR. Review all
-   three before merging. Subsequent stable releases use normal conventional-commit bumps.
-2. Review the release PR, its validation and the exact pinned OTel version. After merge, Release
-   Please creates a `vX.Y.Z` tag and GitHub release. This does not publish a Maven package.
+Central staging accepts stable versions (`X.Y.Z`) and numbered betas (`X.Y.Z-beta.N`) only.
+Use decimal numbers without leading zeros, starting at `beta.1`. The current `0.0.0-dev` is
+only a bootstrap value. A default bump can keep the suffix, so request each beta and the
+first stable version explicitly.
+
+1. Agree the version and include a `Release-As: X.Y.Z-beta.N` or `Release-As: X.Y.Z` footer
+   with the actual version (no `v`) in a merged commit message. For the first beta, set
+   `"prerelease": true` under `packages["."]` in `release-please-config.json` in that change.
+   The suffix alone does not mark the GitHub release as a prerelease. Remove this setting
+   before requesting a stable release: it also marks plain `0.x.y` versions as prereleases.
+2. Before merging the release PR, check that `version.txt`, the changelog and manifest agree.
+   Review validation and the exact pinned OTel version. After merge, check that the GitHub
+   release tag is `v` followed by the exact version and that a beta is marked as a prerelease.
+   This does not publish a Maven package.
 3. Run **Validate or stage Android release** on that tag with staging left off. Inspect the result.
 4. Once release gates are satisfied, run the same workflow on the same tag with staging enabled.
-   It rejects forks, branch refs, development/prerelease versions, mismatched or moved tags, and
+   It rejects forks, branch refs, unsupported versions, mismatched or moved tags, and
    commits not on `main`. Validation runs before the `maven-central` approval. After approval,
    a fresh job rebuilds the same commit with the real signing key and uploads it to Central.
 5. Inspect the deployment and validation status in Central Portal. An authorized publisher must
